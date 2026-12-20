@@ -14,6 +14,7 @@ import {
   VcsUnsupportedOperationError,
 } from "@t3tools/contracts/vcs";
 import * as GitVcsDriver from "./GitVcsDriver.ts";
+import * as ArcVcsDriver from "./ArcVcsDriver.ts";
 import * as VcsProjectConfig from "./VcsProjectConfig.ts";
 import * as VcsDriver from "./VcsDriver.ts";
 import * as VcsProcess from "./VcsProcess.ts";
@@ -68,8 +69,10 @@ const make = Effect.gen(function* () {
   const path = yield* Path.Path;
   const projectConfig = yield* VcsProjectConfig.VcsProjectConfig;
   const git = yield* GitVcsDriver.makeVcsDriver;
+  const arc = yield* ArcVcsDriver.make;
   const drivers: Partial<Record<VcsDriverKind, VcsDriver.VcsDriver["Service"]>> = {
     git,
+    arc,
   };
 
   const get: VcsDriverRegistry["Service"]["get"] = (kind) => {
@@ -124,8 +127,12 @@ const make = Effect.gen(function* () {
 
   const readDiskState = (cwd: string, repository: VcsRepositoryIdentity) =>
     Effect.all({
-      gitEntries: Effect.forEach(foldersBelowRoot(cwd, repository.rootPath), (folder) =>
-        fileSystem.exists(path.join(folder, ".git")),
+      gitEntries: Effect.forEach(
+        foldersBelowRoot(cwd, repository.rootPath).flatMap((folder) => [
+          path.join(folder, ".git"),
+          path.join(folder, ".arc"),
+        ]),
+        (metadata) => fileSystem.exists(metadata),
       ),
       repositoryOnDisk: Effect.forEach(
         repository.metadataPath === null
@@ -179,6 +186,10 @@ const make = Effect.gen(function* () {
   const detect: VcsDriverRegistry["Service"]["detect"] = Effect.fn("VcsDriverRegistry.detect")(
     function* (input) {
       const requestedKind = yield* projectConfig.resolveKind(input);
+      if (requestedKind === "auto" || requestedKind === "unknown") {
+        const arcHandle = yield* detectWithDriver("arc", arc, input.cwd);
+        if (arcHandle) return arcHandle;
+      }
       const kind = normalizeDetectionKind(requestedKind);
       // Submit must never join a speculative probe, which can be cancelled at any time.
       if (yield* VcsProcess.CheckpointPreparation) {

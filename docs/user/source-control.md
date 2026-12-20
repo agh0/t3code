@@ -123,3 +123,13 @@ Open **Issues** from the sidebar utility row or **Open issues** in the command p
 - **Push fails**: Check Git SSH/HTTPS credentials separately from API auth.
 - **Background fetch or start from origin cannot authenticate, but `git fetch` works**: These fetches never prompt, so T3 Code clears `GIT_ASKPASS` for them. If a helper that never opens a dialog or waits for input supplies your credentials, set `T3CODE_GIT_PRESERVE_ASKPASS=1` in the server's environment (for the background service, in [`service.env`](./background-service.md#configure-the-service-environment)).
 - **Fork PR badge missing**: Set upstream with `git branch --set-upstream-to=<remote>/<branch>`.
+
+## Arc projects
+
+Open an existing Arc working copy, or a project folder inside it. The Arc CLI must be available on the server's PATH. T3 Code detects the repository and shows the current branch, changed files, and diffs, including new files. Changes are scoped to the project folder.
+
+The review panel shows uncommitted changes, the branch's changes since it left its base, and single commits. It follows completed rebases while preserving the original base for edits within the branch's own history. Resetting to an earlier history restores the applicable base. Server references take precedence over local branches with the same name. The branch's creation record also recovers its release target after publishing or restarting T3 Code. On a large working copy the branch comparison can appear a moment after the uncommitted changes.
+
+Commit, push, and create PR work from the same Git actions menu and open the review on Arcanum. Pushing publishes the branch under `users/<login>/`, and a new PR uses the recovered shared target. If the local history cannot identify a unique target, create the PR from the terminal with an explicit target. Switching or creating branches from the branch picker, pull, Arc checkpoints, turn rollback, and separate working copies are not supported yet; use the terminal for those.
+
+Status refreshes are cheap on `arc mount` working copies. On a regular (nativefs) working copy, enable Arc's file monitor with `arc monitor setup --auto` so status stays fast.

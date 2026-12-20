@@ -62,6 +62,39 @@ describe("VcsDriverRegistry", () => {
       Layer.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
     );
 
+  it.effect("detects again when git init creates a repository inside a cached one", () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const parentDir = yield* fs.makeTempDirectoryScoped({ prefix: "t3-vcs-registry-" });
+      yield* fs.makeDirectory(path.join(parentDir, ".git"));
+      const calls: string[] = [];
+
+      yield* Effect.gen(function* () {
+        const registry = yield* VcsDriverRegistry.VcsDriverRegistry;
+        for (const [repoRel, cwdRel] of [
+          ["project", "project"],
+          ["..cache", path.join("..cache", "sub")],
+        ] as const) {
+          const nestedRepoDir = path.join(parentDir, repoRel);
+          const cwd = path.join(parentDir, cwdRel);
+          yield* fs.makeDirectory(cwd, { recursive: true });
+
+          assert.equal((yield* registry.detect({ cwd }))?.repository.rootPath, parentDir);
+
+          yield* fs.makeDirectory(path.join(nestedRepoDir, ".git"));
+
+          assert.equal((yield* registry.detect({ cwd }))?.repository.rootPath, nestedRepoDir);
+          yield* fs.remove(path.join(nestedRepoDir, ".git"), { recursive: true });
+          yield* fs.makeDirectory(path.join(nestedRepoDir, ".arc"));
+          assert.equal((yield* registry.detect({ cwd }))?.kind, "arc");
+          yield* fs.remove(path.join(nestedRepoDir, ".arc"), { recursive: true });
+          assert.equal((yield* registry.detect({ cwd }))?.repository.rootPath, parentDir);
+        }
+      }).pipe(Effect.provide(makeDiskBackedLayer(parentDir, calls)));
+    }).pipe(Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
+  );
+
   it.effect("reuses a negative lookup until a repository is created in an ancestor", () =>
     Effect.gen(function* () {
       const fs = yield* FileSystem.FileSystem;

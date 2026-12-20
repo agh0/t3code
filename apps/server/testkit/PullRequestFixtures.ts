@@ -103,6 +103,7 @@ export function gitManagerTestLayer(
     invalidateStatus: () => Effect.void,
     resolvePullRequest: unused("GitManager.resolvePullRequest"),
     preparePullRequestThread: unused("GitManager.preparePullRequestThread"),
+    runChangeStackedAction: unused("GitManager.runChangeStackedAction"),
     runStackedAction: unused("GitManager.runStackedAction"),
     createPullRequest: unused("GitManager.createPullRequest"),
     subscribePullRequestStateChanges: Effect.succeed(Stream.empty),

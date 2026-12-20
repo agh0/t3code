@@ -132,6 +132,7 @@ it.effect("reports every hosting integration in registry order with its sign-in"
       [
         ["git", "available"],
         ["jj", "available"],
+        ["arc", "available"],
       ],
     );
   }).pipe(

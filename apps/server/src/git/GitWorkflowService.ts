@@ -1,5 +1,9 @@
+import * as Cache from "effect/Cache";
 import * as Context from "effect/Context";
+import { mergeGitStatusParts } from "@t3tools/shared/git";
+import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
+import * as Exit from "effect/Exit";
 import * as Layer from "effect/Layer";
 import * as FileSystem from "effect/FileSystem";
 
@@ -39,6 +43,9 @@ export interface GitWorkflowCheckoutOptions {
   /** Runs inside the checkout lease before changing HEAD. */
   readonly beforeCheckout?: Effect.Effect<void, GitCommandError>;
 }
+
+const WORKING_TREE_STATUS_CACHE_TTL = Duration.seconds(1);
+const WORKING_TREE_STATUS_CACHE_CAPACITY = 256;
 
 export class GitWorkflowService extends Context.Service<
   GitWorkflowService,
@@ -224,6 +231,7 @@ type GitWorkflowManager = Pick<
   | "invalidateStatus"
   | "resolvePullRequest"
   | "preparePullRequestThread"
+  | "runChangeStackedAction"
   | "runStackedAction"
   | "createWorktree"
   | "prepareWorktreeCheckout"
@@ -243,6 +251,51 @@ const makeWithGitManager = Effect.fn("GitWorkflowService.makeWithGitManager")(fu
   const withCheckoutLease = <A, E, R>(rootPath: string, effect: Effect.Effect<A, E, R>) =>
     checkoutRoot(rootPath).pipe(Effect.flatMap((cwd) => withGitCheckoutLease(cwd, effect)));
 
+  const requireGitHandle = (
+    operation: string,
+    cwd: string,
+    handle: VcsDriverRegistry.VcsDriverHandle,
+  ) =>
+    handle.kind === "git"
+      ? Effect.succeed(handle)
+      : Effect.fail(
+          new GitCommandError({
+            operation,
+            command: "vcs-route",
+            cwd,
+            detail: "This operation requires Git. Use your VCS CLI to change this working copy.",
+          }),
+        );
+
+  const workingTreeFailure =
+    (operation: string, cwd: string, detail: string) => (cause: VcsError) =>
+      new GitManagerError({ operation, cwd, detail, cause });
+
+  // Matches GitManager's status cache: concurrent readers share one Arc status + diff run.
+  const workingTreeStatusCache = yield* Cache.makeWith(
+    (cwd: string) =>
+      registry.detect({ cwd }).pipe(
+        Effect.flatMap((handle) =>
+          handle?.driver.workingTree
+            ? handle.driver.workingTree.localStatus({ cwd })
+            : Effect.succeed(nonRepositoryLocalStatus()),
+        ),
+        Effect.mapError(
+          workingTreeFailure(
+            "GitWorkflowService.localStatus",
+            cwd,
+            "Failed to read working copy status.",
+          ),
+        ),
+      ),
+    {
+      capacity: WORKING_TREE_STATUS_CACHE_CAPACITY,
+      timeToLive: (exit) => (Exit.isSuccess(exit) ? WORKING_TREE_STATUS_CACHE_TTL : Duration.zero),
+    },
+  );
+  const invalidateWorkingTreeStatus = (cwd: string) =>
+    Cache.invalidate(workingTreeStatusCache, cwd);
+
   const ensureGit = Effect.fn("GitWorkflowService.ensureGit")(function* (
     operation: string,
     cwd: string,
@@ -261,7 +314,7 @@ const makeWithGitManager = Effect.fn("GitWorkflowService.makeWithGitManager")(fu
           }),
       ),
     );
-    return handle;
+    return yield* requireGitHandle(operation, cwd, handle);
   });
 
   const ensureGitCommand = Effect.fn("GitWorkflowService.ensureGitCommand")(function* (
@@ -283,7 +336,7 @@ const makeWithGitManager = Effect.fn("GitWorkflowService.makeWithGitManager")(fu
           }),
       ),
     );
-    return handle;
+    return yield* requireGitHandle(operation, cwd, handle);
   });
 
   const withPullCheckoutLease = <A, E>(operation: string, cwd: string, pull: Effect.Effect<A, E>) =>
@@ -304,10 +357,7 @@ const makeWithGitManager = Effect.fn("GitWorkflowService.makeWithGitManager")(fu
             }),
         ),
       );
-      if (!handle) {
-        return false;
-      }
-      return true;
+      return handle;
     },
   );
 
@@ -326,10 +376,7 @@ const makeWithGitManager = Effect.fn("GitWorkflowService.makeWithGitManager")(fu
           }),
       ),
     );
-    if (!handle) {
-      return false;
-    }
-    return true;
+    return handle;
   });
 
   const routeGitManager =
@@ -343,7 +390,7 @@ const makeWithGitManager = Effect.fn("GitWorkflowService.makeWithGitManager")(fu
   return GitWorkflowService.of({
     repositoryRoot: Effect.fn("GitWorkflowService.repositoryRoot")(function (cwd) {
       return registry.detect({ cwd }).pipe(
-        Effect.map((handle) => (handle?.kind === "git" ? handle.repository.rootPath : null)),
+        Effect.map((handle) => handle?.repository.rootPath ?? null),
         Effect.mapError(
           (cause) =>
             new GitManagerError({
@@ -390,24 +437,43 @@ const makeWithGitManager = Effect.fn("GitWorkflowService.makeWithGitManager")(fu
     }),
     status: Effect.fn("GitWorkflowService.status")(function (input) {
       return detectGitRepositoryForStatus("GitWorkflowService.status", input.cwd).pipe(
-        Effect.flatMap((isGitRepository) =>
-          isGitRepository ? gitManager.status(input) : Effect.succeed(nonRepositoryStatus()),
+        Effect.flatMap((handle) =>
+          !handle
+            ? Effect.succeed(nonRepositoryStatus())
+            : handle.driver.workingTree
+              ? Cache.get(workingTreeStatusCache, input.cwd).pipe(
+                  Effect.map((local) => mergeGitStatusParts(local, null)),
+                )
+              : gitManager.status(input),
         ),
       );
     }),
     localStatus: Effect.fn("GitWorkflowService.localStatus")(function (input, options) {
       return detectGitRepositoryForStatus("GitWorkflowService.localStatus", input.cwd).pipe(
-        Effect.flatMap((isGitRepository) =>
-          isGitRepository
-            ? gitManager.localStatus(input, options)
-            : Effect.succeed(nonRepositoryLocalStatus()),
+        Effect.flatMap((handle) =>
+          !handle
+            ? Effect.succeed(nonRepositoryLocalStatus())
+            : handle.driver.workingTree
+              ? Cache.get(workingTreeStatusCache, input.cwd)
+              : gitManager.localStatus(input, options),
         ),
       );
     }),
     currentBranch: Effect.fn("GitWorkflowService.currentBranch")(function* (cwd) {
-      if (!(yield* detectGitRepositoryForStatus("GitWorkflowService.currentBranch", cwd))) {
-        return null;
-      }
+      const handle = yield* detectGitRepositoryForStatus("GitWorkflowService.currentBranch", cwd);
+      if (!handle) return null;
+      if (handle.driver.workingTree)
+        return yield* handle.driver.workingTree
+          .currentBranch(cwd)
+          .pipe(
+            Effect.mapError(
+              workingTreeFailure(
+                "GitWorkflowService.currentBranch",
+                cwd,
+                "Failed to read current branch.",
+              ),
+            ),
+          );
       const result = yield* git.execute({
         operation: "GitWorkflowService.currentBranch",
         cwd,
@@ -443,17 +509,37 @@ const makeWithGitManager = Effect.fn("GitWorkflowService.makeWithGitManager")(fu
     }),
     remoteStatus: Effect.fn("GitWorkflowService.remoteStatus")(function (input, options) {
       return detectGitRepositoryForStatus("GitWorkflowService.remoteStatus", input.cwd).pipe(
-        Effect.flatMap((isGitRepository) =>
-          isGitRepository ? gitManager.remoteStatus(input, options) : Effect.succeed(null),
+        Effect.flatMap((handle) =>
+          handle?.kind === "git"
+            ? gitManager.remoteStatus(input, options)
+            : handle?.driver.changes
+              ? handle.driver.changes
+                  .remoteStatus(input.cwd)
+                  .pipe(
+                    Effect.mapError(
+                      workingTreeFailure(
+                        "GitWorkflowService.remoteStatus",
+                        input.cwd,
+                        "Failed to read working copy remote status.",
+                      ),
+                    ),
+                  )
+              : Effect.succeed(null),
         ),
       );
     }),
-    invalidateLocalStatus: gitManager.invalidateLocalStatus,
+    invalidateLocalStatus: Effect.fn("GitWorkflowService.invalidateLocalStatus")(function* (cwd) {
+      yield* invalidateWorkingTreeStatus(cwd);
+      yield* gitManager.invalidateLocalStatus(cwd);
+    }),
     invalidateRemoteStatus: gitManager.invalidateRemoteStatus,
     readStatusRefreshRefs: git.readStatusRefreshRefs,
     readStatusPoll: git.readStatusPoll,
     readRefSnapshot: git.readRefSnapshot,
-    invalidateStatus: gitManager.invalidateStatus,
+    invalidateStatus: Effect.fn("GitWorkflowService.invalidateStatus")(function* (cwd) {
+      yield* invalidateWorkingTreeStatus(cwd);
+      yield* gitManager.invalidateStatus(cwd);
+    }),
     headPath: Effect.fn("GitWorkflowService.headPath")(function* (cwd) {
       // Clients keep watching threads whose worktree was removed; spawning there fails noisily.
       if (!(yield* fileSystem.exists(cwd).pipe(Effect.orElseSucceed(() => true)))) return null;
@@ -501,14 +587,32 @@ const makeWithGitManager = Effect.fn("GitWorkflowService.makeWithGitManager")(fu
         );
       },
     ),
-    runStackedAction: Effect.fn("GitWorkflowService.runStackedAction")(function (input, options) {
-      return ensureGit("GitWorkflowService.runStackedAction", input.cwd).pipe(
-        Effect.flatMap((handle) => checkoutRoot(handle.repository.rootPath)),
-        Effect.flatMap((cwd) =>
-          withGitActionLease(cwd, (withLocalChanges) =>
-            gitManager.runStackedAction(input, { ...options, withLocalChanges }),
-          ),
+    runStackedAction: Effect.fn("GitWorkflowService.runStackedAction")(function* (input, options) {
+      const operation = "GitWorkflowService.runStackedAction";
+      const handle = yield* registry.resolve({ cwd: input.cwd }).pipe(
+        Effect.mapError(
+          (cause) =>
+            new GitManagerError({
+              operation,
+              cwd: input.cwd,
+              detail: "Failed to resolve the VCS driver for this Git workflow.",
+              cause,
+            }),
         ),
+      );
+      const changes = handle.driver.changes;
+      if (changes) {
+        return yield* withCheckoutLease(
+          handle.repository.rootPath,
+          gitManager
+            .runChangeStackedAction(input, changes, options)
+            .pipe(Effect.ensuring(invalidateWorkingTreeStatus(input.cwd))),
+        );
+      }
+      const gitHandle = yield* requireGitHandle(operation, input.cwd, handle);
+      const cwd = yield* checkoutRoot(gitHandle.repository.rootPath);
+      return yield* withGitActionLease(cwd, (withLocalChanges) =>
+        gitManager.runStackedAction(input, { ...options, withLocalChanges }),
       );
     }),
     resolvePullRequest: routeGitManager(
@@ -533,8 +637,23 @@ const makeWithGitManager = Effect.fn("GitWorkflowService.makeWithGitManager")(fu
     ),
     listRefs: Effect.fn("GitWorkflowService.listRefs")(function (input) {
       return detectGitRepositoryForCommand("GitWorkflowService.listRefs", input.cwd).pipe(
-        Effect.flatMap((isGitRepository) =>
-          isGitRepository ? git.listRefs(input) : Effect.succeed(nonRepositoryListRefs()),
+        Effect.flatMap((handle) =>
+          !handle
+            ? Effect.succeed(nonRepositoryListRefs())
+            : handle.driver.workingTree
+              ? handle.driver.workingTree.listRefs(input).pipe(
+                  Effect.mapError(
+                    (cause) =>
+                      new GitCommandError({
+                        operation: "GitWorkflowService.listRefs",
+                        command: "vcs-route",
+                        cwd: input.cwd,
+                        detail: "Failed to read working copy refs.",
+                        cause,
+                      }),
+                  ),
+                )
+              : git.listRefs(input),
         ),
       );
     }),
@@ -683,6 +802,7 @@ export const layerGitOnly = Layer.effect(
       invalidateStatus: () => Effect.void,
       resolvePullRequest: () => unsupported("resolvePullRequest"),
       preparePullRequestThread: () => unsupported("preparePullRequestThread"),
+      runChangeStackedAction: () => unsupported("runChangeStackedAction"),
       runStackedAction: () => unsupported("runStackedAction"),
       createWorktree: (input, options) => git.createWorktree(input, options),
       prepareWorktreeCheckout: git.prepareWorktreeCheckout,

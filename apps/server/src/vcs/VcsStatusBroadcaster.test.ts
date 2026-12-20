@@ -148,6 +148,7 @@ function makeTestGitManager(
     invalidateStatus: () => Effect.void,
     resolvePullRequest: () => unimplemented("resolvePullRequest"),
     preparePullRequestThread: () => unimplemented("preparePullRequestThread"),
+    runChangeStackedAction: () => unimplemented("runChangeStackedAction"),
     runStackedAction: () => unimplemented("runStackedAction"),
     createPullRequest: () => unimplemented("createPullRequest"),
     subscribePullRequestStateChanges: Effect.succeed(Stream.empty),
