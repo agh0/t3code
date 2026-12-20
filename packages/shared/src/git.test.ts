@@ -270,6 +270,8 @@ describe("applyGitStatusStreamEvent", () => {
   it("preserves local-only fields when applying a remote update", () => {
     const current: VcsStatusResult = {
       isRepo: true,
+      supportsMutations: false,
+      supportsStackedActions: true,
       sourceControlProvider: {
         kind: SourceControlProviderKind.make("github"),
         name: "GitHub",
