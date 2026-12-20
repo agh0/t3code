@@ -1,6 +1,11 @@
 import type { VcsStatusResult } from "@t3tools/contracts/git";
 import { describe, expect, it } from "vite-plus/test";
-import { buildMenuItems, getGitActionDisabledReason, resolveQuickAction } from "./gitActions.ts";
+import {
+  buildMenuItems,
+  canRunStackedActions,
+  getGitActionDisabledReason,
+  resolveQuickAction,
+} from "./gitActions.ts";
 
 function status(overrides: Partial<VcsStatusResult> = {}): VcsStatusResult {
   return {
@@ -73,6 +78,27 @@ describe("git action copy", () => {
         { ...localTracking, aheadCount: 0, aheadOfDefaultCount: 1 },
         false,
         false,
+        false,
+      ),
+    ).toMatchObject({ kind: "show_hint", disabled: true });
+  });
+});
+
+describe("stacked action capability", () => {
+  it.each([
+    [{}, true],
+    [{ supportsMutations: false }, false],
+    [{ supportsMutations: false, supportsStackedActions: true }, true],
+    [{ supportsStackedActions: false }, false],
+  ])("for %o is %s", (capabilities, expected) => {
+    expect(canRunStackedActions(status(capabilities))).toBe(expected);
+  });
+
+  it("does not offer a pull a read-only working copy cannot run", () => {
+    expect(resolveQuickAction(status({ behindCount: 1 }), false).kind).toBe("run_pull");
+    expect(
+      resolveQuickAction(
+        status({ behindCount: 1, supportsMutations: false, supportsStackedActions: true }),
         false,
       ),
     ).toMatchObject({ kind: "show_hint", disabled: true });

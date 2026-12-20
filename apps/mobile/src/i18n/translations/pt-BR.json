@@ -4006,6 +4006,7 @@
   "1c62465168172651": "Sincronizar branch",
   "a4cec41b7334e4c0": "O branch divergiu do upstream. Faça rebase/merge primeiro.",
   "ffc50cdf55ade72c": "Fazer pull",
+  "562c02e1834d3d9e": "A branch está atrás da branch remota. Atualize-a pela linha de comando do seu sistema de controle de versão.",
   "773c05ddfc6e1fd3": "O branch está atualizado. Nenhuma ação necessária.",
   "4ff099da295322ea": "O worktree está limpo. Faça alterações antes de fazer commit.",
   "3185100fcff5e9b5": "O commit não está disponível no momento.",

@@ -456,6 +456,14 @@ export function resolveQuickAction(
   }
 
   if (isBehind) {
+    if (gitStatus.supportsMutations === false) {
+      return {
+        label: resolve(msg("Pull")),
+        disabled: true,
+        kind: "show_hint",
+        hint: resolve(msg("Branch is behind upstream. Pull it with your VCS CLI.")),
+      };
+    }
     return {
       label: resolve(msg("Pull")),
       disabled: false,

@@ -1305,7 +1305,9 @@ export const ThreadListPendingRow = memo(function ThreadListPendingRow(props: {
     ? resolvePendingDraftBranch({
         draft: pendingTask.draft,
         defaults: draftDefaults,
-        isGitRepo: draftBranchRefs.data?.isRepo ?? true,
+        isGitRepo:
+          (draftBranchRefs.data?.isRepo ?? true) &&
+          draftBranchRefs.data?.supportsMutations !== false,
         branches: draftBranchRefs.data?.refs ?? [],
         projectCwd,
       })

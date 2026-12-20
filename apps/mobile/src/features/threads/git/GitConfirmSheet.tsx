@@ -46,7 +46,7 @@ export function GitConfirmSheet(props: GitConfirmSheetProps) {
   const returnToThread = useReturnToThread();
   const repository = gitRepositoryTargetFromRoute(props.route.params);
   const gitActions = useSelectedThreadGitActions(repository);
-  const { canWriteSourceControl, canCreateFeatureBranch } = gitActions;
+  const { canWriteSourceControl, canCreateFeatureBranch, canCommitOnFeatureBranch } = gitActions;
   const { selectedThread, selectedThreadProject } = useThreadSelection();
   const threadWorktree = useSelectedThreadWorktree();
   const selectedThreadCwd = repository?.cwd ?? threadWorktree.selectedThreadCwd;
@@ -71,6 +71,9 @@ export function GitConfirmSheet(props: GitConfirmSheetProps) {
   const confirmAction = CONFIRMABLE_ACTIONS.find((action) => action === params.confirmAction);
   const branchName = gitStatus.data?.refName ?? null;
   const includesCommit = confirmAction === "commit_push" || confirmAction === "commit_push_pr";
+  const canContinueOnFeatureBranch = includesCommit
+    ? canCommitOnFeatureBranch
+    : canCreateFeatureBranch;
   const environmentId = params.environmentId ?? "";
   const threadId = params.threadId ?? "";
 
@@ -100,7 +103,7 @@ export function GitConfirmSheet(props: GitConfirmSheetProps) {
   };
 
   const movePendingActionToFeatureBranch = useCallback(async () => {
-    if (!canCreateFeatureBranch || !confirmAction || !copy) return;
+    if (!canContinueOnFeatureBranch || !confirmAction || !copy) return;
     returnToThread({ environmentId, threadId });
 
     if (includesCommit) {
@@ -115,7 +118,7 @@ export function GitConfirmSheet(props: GitConfirmSheetProps) {
     if (created === null) return;
     await gitActions.onRunSelectedThreadGitAction({ action: confirmAction });
   }, [
-    canCreateFeatureBranch,
+    canContinueOnFeatureBranch,
     confirmAction,
     copy,
     gitActions,
@@ -146,7 +149,7 @@ export function GitConfirmSheet(props: GitConfirmSheetProps) {
         <SheetActionButton
           icon="arrow.branch"
           label={gt`Feature branch & continue`}
-          disabled={!canCreateFeatureBranch || !copy}
+          disabled={!canContinueOnFeatureBranch || !copy}
           tone="primary"
           onPress={() => void movePendingActionToFeatureBranch()}
         />

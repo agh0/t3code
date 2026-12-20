@@ -932,6 +932,7 @@
   "1c62465168172651": "Branch synchronisieren",
   "a4cec41b7334e4c0": "Der Branch ist vom Upstream abgewichen. Zuerst rebasen/mergen.",
   "ffc50cdf55ade72c": "Pullen",
+  "562c02e1834d3d9e": "Der Branch liegt hinter Upstream zurück. Aktualisiere ihn über die Kommandozeile deiner Versionsverwaltung.",
   "773c05ddfc6e1fd3": "Der Branch ist auf dem neuesten Stand. Keine Aktion nötig.",
   "4ff099da295322ea": "Der Worktree ist sauber. Nimm Änderungen vor, bevor du committest.",
   "3185100fcff5e9b5": "Committen ist derzeit nicht verfügbar.",

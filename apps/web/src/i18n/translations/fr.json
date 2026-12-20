@@ -925,6 +925,7 @@
   "1c62465168172651": "Synchroniser la branche",
   "a4cec41b7334e4c0": "La branche a divergé de l’upstream. Faites d’abord un rebase ou un merge.",
   "ffc50cdf55ade72c": "Tirer",
+  "562c02e1834d3d9e": "La branche est en retard sur la branche distante. Mettez-la à jour en ligne de commande avec votre outil de gestion de versions.",
   "773c05ddfc6e1fd3": "La branche est à jour. Aucune action nécessaire.",
   "4ff099da295322ea": "Le worktree est propre. Apportez des modifications avant de commiter.",
   "3185100fcff5e9b5": "Le commit est actuellement indisponible.",

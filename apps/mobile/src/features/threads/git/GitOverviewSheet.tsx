@@ -373,6 +373,7 @@ function GitOverviewSheetContent(props: GitOverviewSheetProps) {
   };
 
   const behindCount = gitStatus.data?.behindCount ?? 0;
+  const showPull = behindCount > 0 && gitStatus.data?.supportsMutations !== false;
 
   const openRepository = (section: ThreadRepositorySection) => {
     const params = {
@@ -437,7 +438,7 @@ function GitOverviewSheetContent(props: GitOverviewSheetProps) {
         </ListSection>
       ) : null}
 
-      {sheetMenuItems.length > 0 || behindCount > 0 ? (
+      {sheetMenuItems.length > 0 || showPull ? (
         <ListSection>
           {sheetMenuItems.map(({ item, disabledReason }) => (
             <ListRow
@@ -449,7 +450,7 @@ function GitOverviewSheetContent(props: GitOverviewSheetProps) {
               onPress={() => void onPressMenuItem(item)}
             />
           ))}
-          {behindCount > 0 ? (
+          {showPull ? (
             <ListRow
               icon="arrow.down.circle"
               label={gt`Pull latest`}

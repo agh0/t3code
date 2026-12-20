@@ -140,6 +140,7 @@ import { sourceControlClients } from "@t3tools/client-runtime/source-control-cli
 import { scopeProjectRef } from "@t3tools/client-runtime/environment";
 import { useFormattingLocale } from "~/i18n/I18nProvider";
 import { ChangeBreakdownGrid } from "./pullRequest/ChangeBreakdownGrid";
+import { canRunStackedActions } from "@t3tools/client-runtime/state/vcs";
 import { useOpenLink } from "~/browser/useOpenLink";
 
 /** The folder a Git actions control acts on: a thread's own folder or a tracked repository. */
@@ -1043,7 +1044,7 @@ function CheckoutGitActionsControl({
   const gitCwd = target?.cwd ?? null;
   const panelAnchorRef = useRef<HTMLDivElement | null>(null);
   const activeEnvironmentId = activeThreadRef?.environmentId ?? null;
-  const canWriteSourceControl = useEnvironmentScope(
+  const hasSourceControlWritePermission = useEnvironmentScope(
     activeEnvironmentId,
     AuthSourceControlWriteScope,
   );
@@ -1059,7 +1060,6 @@ function CheckoutGitActionsControl({
     availableEditors ?? [],
   );
   const threadToastData = activeThreadRef ? { threadRef: activeThreadRef } : undefined;
-  const canCreateFeatureBranch = canWriteSourceControl && (branchFollower?.canFollow() ?? true);
   const [isCommitDialogOpen, setIsCommitDialogOpen] = useState(false);
   const [dialogCommitMessage, setDialogCommitMessage] = useState("");
   const [excludedFiles, setExcludedFiles] = useState<ReadonlySet<string>>(new Set());
@@ -1089,6 +1089,8 @@ function CheckoutGitActionsControl({
     reportFailure: false,
   });
   const { data: gitStatus, error: gitStatusError } = gitStatusQuery;
+  const canWriteSourceControl = hasSourceControlWritePermission && canRunStackedActions(gitStatus);
+  const canCreateFeatureBranch = canWriteSourceControl && (branchFollower?.canFollow() ?? true);
   const sourceControlPresentation = getSourceControlPresentation(gitStatus?.sourceControlProvider);
   const changeRequestTerminology = sourceControlPresentation.terminology;
   const SourceControlIcon = sourceControlPresentation.Icon;
@@ -1687,7 +1689,7 @@ function CheckoutGitActionsControl({
 
   return (
     <>
-      {!showActions ? null : !isRepo ? (
+      {!showActions || !canRunStackedActions(gitStatus) ? null : !isRepo ? (
         <ThreadDetailsControl
           size="xs"
           variant="ghost"

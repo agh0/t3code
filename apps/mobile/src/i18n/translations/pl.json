@@ -4280,6 +4280,7 @@
   "1c62465168172651": "Synchronizuj gałąź",
   "a4cec41b7334e4c0": "Gałąź rozbiegła się z upstreamem. Najpierw zrób rebase/scal.",
   "ffc50cdf55ade72c": "Pull",
+  "562c02e1834d3d9e": "Gałąź jest w tyle za gałęzią zdalną. Pobierz zmiany w wierszu poleceń systemu kontroli wersji.",
   "773c05ddfc6e1fd3": "Gałąź jest aktualna. Nic nie trzeba robić.",
   "4ff099da295322ea": "Worktree jest czysty. Wprowadź zmiany przed commitem.",
   "3185100fcff5e9b5": "Commit jest obecnie niedostępny.",

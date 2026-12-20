@@ -926,6 +926,7 @@
   "1c62465168172651": "Synka gren",
   "a4cec41b7334e4c0": "Grenen har divergerat från upstream. Rebasa/merga först.",
   "ffc50cdf55ade72c": "Pulla",
+  "562c02e1834d3d9e": "Grenen ligger efter uppströmsgrenen. Hämta ändringarna via versionshanterarens kommandorad.",
   "773c05ddfc6e1fd3": "Grenen är uppdaterad. Ingen åtgärd behövs.",
   "4ff099da295322ea": "Worktree är ren. Gör ändringar innan du committar.",
   "3185100fcff5e9b5": "Commit är inte tillgängligt just nu.",

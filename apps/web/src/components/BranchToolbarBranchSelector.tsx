@@ -146,7 +146,10 @@ export function BranchToolbarBranchSelector({
   const gt = useGT();
   const messages = useMessages();
   const composerFloatingLayerProps = useComposerMenuProps();
-  const canWriteSourceControl = useEnvironmentScope(environmentId, AuthSourceControlWriteScope);
+  const hasSourceControlWritePermission = useEnvironmentScope(
+    environmentId,
+    AuthSourceControlWriteScope,
+  );
   const canOperateThread = useEnvironmentScope(environmentId, AuthOrchestrationOperateScope);
   const updateThreadMetadata = useAtomCommand(
     threadEnvironment.updateMetadata,
@@ -196,7 +199,6 @@ export function BranchToolbarBranchSelector({
   const branchCwd = activeWorktreePath ?? activeProjectCwd;
   const hasServerThread = serverThread !== null;
   const canUpdateThreadBranch = !hasServerThread || canOperateThread;
-  const canChangeThreadBranch = canWriteSourceControl && canUpdateThreadBranch;
   const effectiveEnvMode =
     effectiveEnvModeOverride ??
     resolveEffectiveEnvMode({
@@ -331,6 +333,11 @@ export function BranchToolbarBranchSelector({
     },
     messages,
   );
+  const canWriteSourceControl =
+    hasSourceControlWritePermission &&
+    branchStatusQuery.data?.supportsMutations !== false &&
+    branchRefState.data?.supportsMutations !== false;
+  const canChangeThreadBranch = canWriteSourceControl && canUpdateThreadBranch;
   const refs = branchRefState.refs;
   const branchByName = new Map(refs.map((refName) => [refName.name, refName] as const));
   const normalizedBranchQuery = trimmedBranchQuery.toLowerCase();

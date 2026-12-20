@@ -52,7 +52,7 @@ export function GitCommitSheet(props: GitCommitSheetProps) {
   const selectedThreadCwd = repository?.cwd ?? threadWorktree.selectedThreadCwd;
   const gitState = useSelectedThreadGitState(repository);
   const gitActions = useSelectedThreadGitActions(repository);
-  const { canWriteSourceControl, canCreateFeatureBranch } = gitActions;
+  const { canWriteSourceControl, canCommitOnFeatureBranch } = gitActions;
 
   const slimGitStatus = useEnvironmentQuery(
     selectedThread !== null && selectedThreadCwd !== null
@@ -145,7 +145,7 @@ export function GitCommitSheet(props: GitCommitSheetProps) {
   const runCommitAction = async (featureBranch: boolean) => {
     if (
       !canWriteSourceControl ||
-      (featureBranch && !canCreateFeatureBranch) ||
+      (featureBranch && !canCommitOnFeatureBranch) ||
       !hasCurrentFiles ||
       noneSelected ||
       busy
@@ -370,7 +370,7 @@ export function GitCommitSheet(props: GitCommitSheetProps) {
           icon="arrow.branch"
           tone="text"
           fullWidth
-          disabled={!canWriteSourceControl || !canCreateFeatureBranch || noneSelected || busy}
+          disabled={!canCommitOnFeatureBranch || noneSelected || busy}
           onPress={() => void runCommitAction(true)}
         />
       </View>

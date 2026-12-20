@@ -922,6 +922,7 @@
   "1c62465168172651": "Sincronizar rama",
   "a4cec41b7334e4c0": "La rama ha divergido de upstream. Haz rebase o merge primero.",
   "ffc50cdf55ade72c": "Hacer pull",
+  "562c02e1834d3d9e": "La rama está por detrás de la rama remota. Actualízala desde la línea de comandos de tu sistema de control de versiones.",
   "773c05ddfc6e1fd3": "La rama está actualizada. No hace falta hacer nada.",
   "4ff099da295322ea": "El worktree está limpio. Haz cambios antes de hacer commit.",
   "3185100fcff5e9b5": "El commit no está disponible en este momento.",

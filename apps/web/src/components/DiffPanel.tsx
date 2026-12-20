@@ -541,15 +541,94 @@ export default function DiffPanel({
   }, [toolCallRolledBack, threadRef]);
 
   const selectedRunId = diffSelection.kind === "turn" ? diffSelection.turnId : null;
-  const selectedGitScope =
-    diffSelection.kind === "unstaged" || diffSelection.kind === "commit"
-      ? diffSelection.kind
-      : "branch";
   const selectedCommitSha = diffSelection.kind === "commit" ? diffSelection.sha : null;
   const selectedBaseRef =
     diffSelection.kind === "branch" || diffSelection.kind === "commit"
       ? diffSelection.baseRef
       : null;
+  const branchDiffPreviewScopeKey =
+    canReadFiles && isGitSelection && activeThread && gitCwd
+      ? JSON.stringify([
+          activeThread.environmentId,
+          panelThreadRef?.threadId ?? null,
+          gitCwd,
+          selectedBaseRef,
+          selectedCommitSha,
+          diffSelection.kind,
+          diffIgnoreWhitespace,
+        ])
+      : null;
+  const branchDiffPreviewInput =
+    visible && canReadFiles && isGitSelection && activeThread && gitCwd
+      ? {
+          cwd: gitCwd,
+          ...(selectedBaseRef ? { baseRef: selectedBaseRef } : {}),
+          ...(selectedCommitSha !== null ? { commitSha: selectedCommitSha } : {}),
+          ignoreWhitespace: diffIgnoreWhitespace,
+          metadataOnly: true,
+          ...(selectedCommitSha === null
+            ? {
+                sourceKind:
+                  diffSelection.kind === "unstaged"
+                    ? ("working-tree" as const)
+                    : ("branch-range" as const),
+              }
+            : {}),
+        }
+      : undefined;
+  const canRefreshGitDiff = isGitRepo && isGitSelection && activeThread != null && gitCwd != null;
+  // The repository the preview reads; the same query as the thread folder's when they match.
+  const gitCwdStatusQuery = useEnvironmentQuery(
+    branchDiffPreviewInput && selectedCommitSha === null && activeThread && gitCwd
+      ? vcsEnvironment.status({
+          environmentId: activeThread.environmentId,
+          input: { cwd: gitCwd },
+        })
+      : null,
+  );
+  const statusRevision =
+    diffSelection.kind === "unstaged"
+      ? workingTreeStatusRevision(gitCwdStatusQuery.data)
+      : branchChangesStatusRevision(gitCwdStatusQuery.data);
+  // Read under the workspace mutation id so mutations made while hidden still refetch on show.
+  const branchDiffPreviewAtom =
+    branchDiffPreviewInput && activeThread
+      ? revisionedQuery(
+          reviewEnvironment.diffPreview({
+            environmentId: activeThread.environmentId,
+            input: branchDiffPreviewInput,
+          }),
+          canRefreshGitDiff ? workspaceMutationId : undefined,
+          statusRevision === undefined ? {} : { detail: statusRevision },
+        )
+      : null;
+  const branchDiffPreview = useEnvironmentQuery(branchDiffPreviewAtom, messages);
+  // Keep the last loaded preview for this scope while hidden so AnnotatableCodeView stays mounted.
+  const preview = useRetainedScopedValue(
+    branchDiffPreviewScopeKey,
+    branchDiffPreview.data,
+    branchDiffPreview.error === null,
+  );
+  const previewDataUpdatedAt =
+    useRetainedScopedValue(
+      branchDiffPreviewScopeKey,
+      branchDiffPreview.data !== null ? branchDiffPreview.dataUpdatedAt : null,
+      branchDiffPreview.error === null,
+    ) ?? 0;
+  const workerPoolReady = useDiffWorkerPoolReady(useDiffWorkerPool());
+  const branchDiffPreviewIsPending = useEnvironmentQueryRefresh(branchDiffPreviewAtom).isPending;
+  const previewSources = preview?.sources;
+  // Arc without a resolvable trunk base, or an older server, only reports uncommitted changes.
+  const workingTreeOnly =
+    diffSelection.kind !== "unstaged" &&
+    previewSources?.some((source) => source.kind === "working-tree") === true &&
+    !previewSources.some((source) => source.kind === "branch-range");
+  const selectedGitScope =
+    diffSelection.kind === "unstaged" || diffSelection.kind === "commit"
+      ? diffSelection.kind
+      : workingTreeOnly
+        ? "unstaged"
+        : "branch";
   const selectedFilePath = diffSelection.kind === "turn" ? (diffSelection.filePath ?? null) : null;
   const selectedFileRevealRequestId =
     diffSelection.kind === "turn" ? diffSelection.revealRequestId : 0;
@@ -607,77 +686,6 @@ export default function DiffPanel({
     activeCheckpointDiff.data,
     activeCheckpointDiff.error === null,
   );
-  const branchDiffPreviewScopeKey =
-    canReadFiles && isGitSelection && activeThread && gitCwd
-      ? JSON.stringify([
-          activeThread.environmentId,
-          panelThreadRef?.threadId ?? null,
-          gitCwd,
-          selectedBaseRef,
-          selectedCommitSha,
-          selectedGitScope,
-          diffIgnoreWhitespace,
-        ])
-      : null;
-  const branchDiffPreviewInput =
-    visible && canReadFiles && isGitSelection && activeThread && gitCwd
-      ? {
-          cwd: gitCwd,
-          ...(selectedBaseRef ? { baseRef: selectedBaseRef } : {}),
-          ...(selectedCommitSha !== null ? { commitSha: selectedCommitSha } : {}),
-          ignoreWhitespace: diffIgnoreWhitespace,
-          metadataOnly: true,
-          ...(selectedCommitSha === null
-            ? {
-                sourceKind:
-                  selectedGitScope === "unstaged"
-                    ? ("working-tree" as const)
-                    : ("branch-range" as const),
-              }
-            : {}),
-        }
-      : undefined;
-  const canRefreshGitDiff = isGitRepo && isGitSelection && activeThread != null && gitCwd != null;
-  // The repository the preview reads; the same query as the thread folder's when they match.
-  const gitCwdStatusQuery = useEnvironmentQuery(
-    branchDiffPreviewInput && selectedCommitSha === null && activeThread && gitCwd
-      ? vcsEnvironment.status({
-          environmentId: activeThread.environmentId,
-          input: { cwd: gitCwd },
-        })
-      : null,
-  );
-  const statusRevision =
-    selectedGitScope === "unstaged"
-      ? workingTreeStatusRevision(gitCwdStatusQuery.data)
-      : branchChangesStatusRevision(gitCwdStatusQuery.data);
-  // Read under the workspace mutation id so mutations made while hidden still refetch on show.
-  const branchDiffPreviewAtom =
-    branchDiffPreviewInput && activeThread
-      ? revisionedQuery(
-          reviewEnvironment.diffPreview({
-            environmentId: activeThread.environmentId,
-            input: branchDiffPreviewInput,
-          }),
-          canRefreshGitDiff ? workspaceMutationId : undefined,
-          statusRevision === undefined ? {} : { detail: statusRevision },
-        )
-      : null;
-  const branchDiffPreview = useEnvironmentQuery(branchDiffPreviewAtom, messages);
-  // Keep the last loaded preview for this scope while hidden so AnnotatableCodeView stays mounted.
-  const preview = useRetainedScopedValue(
-    branchDiffPreviewScopeKey,
-    branchDiffPreview.data,
-    branchDiffPreview.error === null,
-  );
-  const previewDataUpdatedAt =
-    useRetainedScopedValue(
-      branchDiffPreviewScopeKey,
-      branchDiffPreview.data !== null ? branchDiffPreview.dataUpdatedAt : null,
-      branchDiffPreview.error === null,
-    ) ?? 0;
-  const workerPoolReady = useDiffWorkerPoolReady(useDiffWorkerPool());
-  const branchDiffPreviewIsPending = useEnvironmentQueryRefresh(branchDiffPreviewAtom).isPending;
   const branchCommitsQuery = useEnvironmentQuery(
     visible && scopeMenuOpen && isGitRepo && canReadFiles && activeThread && gitCwd
       ? reviewEnvironment.branchCommits({
@@ -712,6 +720,12 @@ export default function DiffPanel({
     selectedGitSource?.baseRef ??
     selectedBaseRef ??
     gt({ context: "compare against the default base ref" })`Automatic`;
+  const comparisonHeadLabel = /^[0-9a-f]{40}$/i.test(comparisonHeadRef)
+    ? comparisonHeadRef.slice(0, 12)
+    : comparisonHeadRef;
+  const comparisonBaseLabel = /^[0-9a-f]{40}$/i.test(comparisonBaseRef)
+    ? comparisonBaseRef.slice(0, 12)
+    : comparisonBaseRef;
   const selectedCommitSubject =
     selectedCommitSha !== null && selectedGitSource?.headRef === selectedCommitSha
       ? selectedGitSource.commitSubject
@@ -1393,11 +1407,13 @@ export default function DiffPanel({
             <DropdownMenuRadioGroup value={selectedScopeValue} onValueChange={selectScopeValue}>
               {turnDiffsOnly ? null : (
                 <>
-                  <DropdownMenuRadioItem value="branch" closeOnClick>
-                    <span>
-                      <T>Changes</T>
-                    </span>
-                  </DropdownMenuRadioItem>
+                  {workingTreeOnly ? null : (
+                    <DropdownMenuRadioItem value="branch" closeOnClick>
+                      <span>
+                        <T>Changes</T>
+                      </span>
+                    </DropdownMenuRadioItem>
+                  )}
                   <DropdownMenuRadioItem value="unstaged" closeOnClick>
                     <span>
                       <T>Uncommitted</T>
@@ -1659,7 +1675,7 @@ export default function DiffPanel({
                 }
               >
                 <span dir="ltr" className="min-w-0 max-w-48 truncate">
-                  {comparisonHeadRef}
+                  {comparisonHeadLabel}
                 </span>
                 <ArrowRightIcon className="size-3.5 shrink-0 opacity-70" />
               </TooltipTrigger>
@@ -1698,7 +1714,7 @@ export default function DiffPanel({
                 aria-label={gt`Change comparison target. Currently ${{ base: comparisonBaseRef }}`}
               >
                 <span dir="ltr" className="min-w-0 truncate">
-                  {comparisonBaseRef}
+                  {comparisonBaseLabel}
                 </span>
                 <ChevronDownIcon className="size-3.5 shrink-0 opacity-70" />
               </ComboboxTrigger>

@@ -4,6 +4,7 @@ import { errorDisplayMessage, gitCommandErrorDetail } from "@t3tools/client-runt
 import { EnvironmentProject, EnvironmentThreadShell } from "@t3tools/client-runtime/state/shell";
 import type { AtomCommandResult } from "@t3tools/client-runtime/state/runtime";
 import {
+  canRunStackedActions,
   createVcsStatusRevalidationAtomFamily,
   type GitActionRequestInput,
   type RunVcsStackedActionInput,
@@ -82,7 +83,7 @@ export function useSelectedThreadGitActions(repository?: GitRepositoryTarget) {
   const reportGitActionResult = (result: GitActionResultNotification) => {
     if (threadRef !== null) showGitActionResult({ ...result, threadRef });
   };
-  const canWriteSourceControl = useEnvironmentScope(
+  const hasSourceControlWritePermission = useEnvironmentScope(
     selectedThread?.environmentId ?? null,
     AuthSourceControlWriteScope,
   );
@@ -90,12 +91,8 @@ export function useSelectedThreadGitActions(repository?: GitRepositoryTarget) {
     selectedThread?.environmentId ?? null,
     AuthOrchestrationOperateScope,
   );
-  const canChangeThreadBranch = canWriteSourceControl && canOperateThread;
   // Only the thread's own folder has a branch the thread records, which takes operating the thread.
   const followsThreadBranch = repository === undefined;
-  const canCreateFeatureBranch = followsThreadBranch
-    ? canChangeThreadBranch
-    : canWriteSourceControl;
   const threadWorktree = useSelectedThreadWorktree();
   const { selectedThreadWorktreePath } = threadWorktree;
   const selectedThreadCwd = repository?.cwd ?? threadWorktree.selectedThreadCwd;
@@ -114,6 +111,13 @@ export function useSelectedThreadGitActions(repository?: GitRepositoryTarget) {
     query: null,
   };
   const branchState = useBranches(branchTarget);
+  const canWriteSourceControl =
+    hasSourceControlWritePermission && canRunStackedActions(branchState.data);
+  const canCommitOnFeatureBranch =
+    canWriteSourceControl && (!followsThreadBranch || canOperateThread);
+  const canCreateFeatureBranch =
+    canCommitOnFeatureBranch && branchState.data?.supportsMutations !== false;
+  const canChangeThreadBranch = canCreateFeatureBranch && canOperateThread;
   const updateThreadGitContext = async (
     thread: NonNullable<typeof selectedThread>,
     nextState: {
@@ -203,6 +207,7 @@ export function useSelectedThreadGitActions(repository?: GitRepositoryTarget) {
       !selectedThread ||
       !selectedThreadProject ||
       !selectedThreadCwd ||
+      !canWriteSourceControl ||
       !readEnvironmentScope(selectedThread.environmentId, AuthSourceControlWriteScope) ||
       (options?.changesThreadBranch === true &&
         followsThreadBranch &&
@@ -460,6 +465,7 @@ export function useSelectedThreadGitActions(repository?: GitRepositoryTarget) {
     canWriteSourceControl,
     canChangeThreadBranch,
     canCreateFeatureBranch,
+    canCommitOnFeatureBranch,
     refreshSelectedThreadGitStatus,
     refreshSelectedThreadBranches,
     onCheckoutSelectedThreadBranch,

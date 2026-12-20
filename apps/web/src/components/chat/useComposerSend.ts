@@ -251,6 +251,7 @@ interface ComposerSendInput {
   readonly isServerThread: boolean;
   readonly isLocalDraftThread: boolean;
   readonly isGitRepo: boolean;
+  readonly canCreateWorktree: boolean;
   /** Undefined until the project folder's Git status has loaded. */
   readonly knownIsGitRepo: boolean | undefined;
   readonly phase: SessionPhase;
@@ -358,6 +359,7 @@ export function useComposerSend(input: ComposerSendInput) {
     isServerThread,
     isLocalDraftThread,
     isGitRepo,
+    canCreateWorktree,
     knownIsGitRepo,
     phase,
     runtimeMode,
@@ -860,7 +862,7 @@ export function useComposerSend(input: ComposerSendInput) {
               readEnvironmentPresentation(activeThread.environmentId)?.serverConfig?.environment
                 .capabilities.requiredWorktreeBootstrap === true,
             isLocalDraftThread,
-            isGitRepo,
+            isGitRepo: canCreateWorktree,
             branch: activeThreadBranch,
           });
     if (multipleModelBlock === "server-outdated") {

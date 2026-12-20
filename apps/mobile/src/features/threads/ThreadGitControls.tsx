@@ -9,6 +9,7 @@ import type { GitRunStackedActionResult, VcsStatusResult } from "@t3tools/contra
 import type { ProjectScript } from "@t3tools/contracts/project";
 import type { ThreadPullRequestLink } from "@t3tools/contracts/threadPullRequest";
 import {
+  canRunStackedActions,
   type GitActionRequestInput,
   requiresDefaultBranchConfirmation,
   resolveQuickAction,
@@ -77,10 +78,9 @@ function useThreadGitControlModel(props: ThreadGitMenuProps) {
   const messages = useMessages();
   const environmentId = props.environmentId;
   const resolvedEnvironmentId = environmentId ? EnvironmentId.make(String(environmentId)) : null;
-  const canWriteSourceControl = useEnvironmentScope(
-    resolvedEnvironmentId,
-    AuthSourceControlWriteScope,
-  );
+  const canWriteSourceControl =
+    useEnvironmentScope(resolvedEnvironmentId, AuthSourceControlWriteScope) &&
+    canRunStackedActions(props.gitStatus);
   const threadId = props.threadId;
   const threadRef =
     props.hasThread !== false && resolvedEnvironmentId !== null && String(threadId).length > 0
