@@ -55,6 +55,7 @@ const DRIVERS: Readonly<Record<string, DriverImport>> = {
   bitbucket: () => import("@t3tools/source-control-bitbucket/server/driver"),
   "bitbucket-data-center": () =>
     import("@t3tools/source-control-bitbucket-data-center/server/driver"),
+  arcanum: () => import("@t3tools/source-control-arcanum/server/driver"),
   "azure-devops": () => import("@t3tools/source-control-azure-devops/server/driver"),
 };
 

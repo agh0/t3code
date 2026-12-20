@@ -121,7 +121,9 @@ export type AddProjectCloneFlow =
     };
 
 const ADD_PROJECT_REMOTE_PROVIDER_SOURCES: ReadonlyArray<SourceControlProviderKind> =
-  sourceControlClients.definitions.map((definition) => definition.kind);
+  sourceControlClients.definitions
+    .filter((definition) => definition.repositoryOperations?.has("clone") !== false)
+    .map((definition) => definition.kind);
 
 export function addProjectRemoteSourceLabel(
   source: AddProjectRemoteSource,
@@ -400,7 +402,11 @@ export function getNewProjectPublishTargets(
 ): ReadonlyArray<NewProjectPublishTarget> {
   const readiness = buildAddProjectRemoteSourceReadiness(discovery);
   return sourceControlClients.definitions.flatMap((definition) => {
-    if (!isSourceControlProviderOffered(offered, definition.kind)) return [];
+    if (
+      !isSourceControlProviderOffered(offered, definition.kind) ||
+      definition.repositoryOperations?.has("publish") === false
+    )
+      return [];
     if (!readiness(definition.kind).ready) return [];
     const provider = discovery?.sourceControlProviders.find(
       (candidate) => candidate.kind === definition.kind,

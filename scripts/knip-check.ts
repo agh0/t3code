@@ -44,6 +44,7 @@ const EXPORT_WORKSPACES = [
   "packages/secret-provider-core",
   "packages/secret-provider-definitions",
   "packages/secret-provider-onepassword",
+  "packages/source-control-arcanum",
   "packages/source-control-core",
   "packages/source-control-cursor-origin",
   "packages/source-control-definitions",

@@ -232,14 +232,16 @@ function requestVcsStatusRefresh(
 }
 const RUNNING_SOURCE_CONTROL_ACTIONS = ["runStackedAction", "pull", "publishRepository"] as const;
 
-const PUBLISH_PROVIDER_OPTIONS = sourceControlClients.definitions.map((definition) => ({
-  value: definition.kind,
-  label: definition.pickerLabel,
-  description: definition.publishDescription,
-  pathPlaceholder: definition.repositoryPathHint,
-  definition,
-  Icon: sourceControlIcon(definition),
-}));
+const PUBLISH_PROVIDER_OPTIONS = sourceControlClients.definitions
+  .filter((definition) => definition.repositoryOperations?.has("publish") !== false)
+  .map((definition) => ({
+    value: definition.kind,
+    label: definition.pickerLabel,
+    description: definition.publishDescription,
+    pathPlaceholder: definition.repositoryPathHint,
+    definition,
+    Icon: sourceControlIcon(definition),
+  }));
 
 function publishProviderOption(provider: SourceControlProviderKind) {
   return (
@@ -517,7 +519,7 @@ function PublishRepositoryDialog(props: PublishRepositoryDialogProps) {
   // The dialog stays mounted, so a host turned off after it was picked must not stay selected.
   const offeredSelection =
     selectedPublishProvider !== null &&
-    isSourceControlProviderOffered(props.offeredProviders, selectedPublishProvider)
+    offeredPublishProviderOptions.some((option) => option.value === selectedPublishProvider)
       ? selectedPublishProvider
       : null;
   const publishProvider =

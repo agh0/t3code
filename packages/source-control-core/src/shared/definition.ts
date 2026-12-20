@@ -318,6 +318,8 @@ export interface SourceControlDefinition {
   readonly publishDescription: string;
   readonly publishHost: (signedInHost: string | null) => string | null;
   readonly newRepositoryOwner: (account: string | null) => { readonly owner: string | null } | null;
+  /** Omitted means both operations are supported. */
+  readonly repositoryOperations?: ReadonlySet<"clone" | "publish">;
   readonly defaultCloneTransport: "https" | "ssh";
   readonly changeRequestUrl: (input: ChangeRequestUrlInput) => string | null;
   readonly commitUrl?: (input: CommitUrlInput) => string | null;

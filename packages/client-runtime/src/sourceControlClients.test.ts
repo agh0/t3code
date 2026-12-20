@@ -58,6 +58,15 @@ describe("sourceControlClients.parseChangeRequestUrl", () => {
     expect(kindOf("https://github.com/acme/web/pull/42")).toBe("github");
   });
 
+  it("reads an Arcanum review, whose path names no repository, as Arcadia's", () => {
+    expect(parse("https://a.yandex-team.ru/review/17050314/details")).toEqual({
+      host: "a.yandex-team.ru",
+      repository: "arcadia",
+      number: 17050314,
+    });
+    expect(kindOf("https://a.yandex-team.ru/review/17050314")).toBe("arcanum");
+  });
+
   it("reads a GitHub pull request on any host, so GitHub Enterprise works on its own name", () => {
     expect(parse("https://code.github.example.com/acme/web/pull/42")).toEqual({
       host: "code.github.example.com",

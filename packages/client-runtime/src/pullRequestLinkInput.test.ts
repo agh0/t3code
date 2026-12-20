@@ -75,6 +75,18 @@ describe("resolveLinkPullRequestInput", () => {
     ).toMatchObject({ error: expect.stringContaining("org-b/project/_git/web") });
   });
 
+  it("keeps an Arc checkout command on Arcanum regardless of the project remote", () => {
+    for (const current of [project, null]) {
+      expect(
+        resolveLinkPullRequestInput({
+          reference: "arc pr checkout 42",
+          project: current,
+          hasProject: () => true,
+        }),
+      ).toMatchObject({ link: { url: "https://a.yandex-team.ru/review/42" } });
+    }
+  });
+
   it("resolves a bare number against the thread's own repository", () => {
     expect(
       resolveLinkPullRequestInput({ reference: "#42", project, hasProject: () => true }),

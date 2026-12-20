@@ -1,3 +1,4 @@
+import * as Arcanum from "@t3tools/source-control-arcanum/shared/definition";
 import * as AzureDevOps from "@t3tools/source-control-azure-devops/shared/definition";
 import * as Bitbucket from "@t3tools/source-control-bitbucket/shared/definition";
 import * as BitbucketDataCenter from "@t3tools/source-control-bitbucket-data-center/shared/definition";
@@ -28,6 +29,7 @@ export const builtInSourceControlDefinitions = makeSourceControlDefinitionRegist
     Bitbucket.definition,
     BitbucketDataCenter.definition,
     AzureDevOps.definition,
+    Arcanum.definition,
   ],
   {
     claimChangeRequestUrlsFirst: [
