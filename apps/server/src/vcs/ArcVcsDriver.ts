@@ -1,10 +1,11 @@
-import { createTwoFilesPatch, parsePatch } from "diff";
+import { createTwoFilesPatch } from "diff";
 import * as Cache from "effect/Cache";
 import * as Digest from "effect/crypto/Digest";
 import * as DateTime from "effect/DateTime";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
+import * as Fiber from "effect/Fiber";
 import * as FileSystem from "effect/FileSystem";
 import * as Hex from "effect/encoding/Hex";
 import * as Path from "effect/Path";
@@ -21,6 +22,7 @@ import * as VcsProcess from "./VcsProcess.ts";
 
 const MAX_METADATA_BYTES = 16 * 1024 * 1024;
 const MAX_PATCH_BYTES = 2 * 1024 * 1024;
+const MAX_EXTRA_UNTRACKED_READS = 100;
 const MAX_FILE_BYTES = 1024 * 1024;
 const WORKING_COPY_MAX_AGE = Duration.minutes(1);
 const MOUNT_COUNTER_ATTRIBUTE = "user.arc.get.counter";
@@ -37,10 +39,10 @@ const decodeInfo = Schema.decodeEffect(
     Schema.Struct({
       branch: Schema.optional(Schema.String),
       remote: Schema.optional(Schema.String),
+      hash: Schema.optional(Schema.String),
     }),
   ),
 );
-const MERGE_BASE_PREVIEW_WAIT = Duration.seconds(2);
 const MAX_LOG_BYTES = 1024 * 1024;
 const BRANCH_COMMIT_LIMIT = 100;
 const SUBJECT_LIMIT = 300;
@@ -233,7 +235,7 @@ export const make = Effect.gen(function* () {
         return yield* invalid(cwd, "readFile", "Only regular files can be previewed.");
       const bytes = yield* fs.readFile(target);
       if (bytes.length > MAX_FILE_BYTES) return { kind: "too-large" as const };
-      if (bytes.includes(0)) return { kind: "binary" as const };
+      if (bytes.includes(0)) return { kind: "binary" as const, size: bytes.length };
       return {
         kind: "text" as const,
         mode: "100644",
@@ -301,10 +303,7 @@ export const make = Effect.gen(function* () {
   });
   const hashDiff = (cwd: string, diff: string, files: ReadonlyArray<ReviewDiffFileStat>) =>
     digest
-      .digest(
-        Digest.sha256,
-        new TextEncoder().encode(diff + "\0" + files.map((file) => file.path).join("\0")),
-      )
+      .digest(Digest.sha256, new TextEncoder().encode(diff + "\0" + JSON.stringify(files)))
       .pipe(
         Effect.map(Hex.encode),
         Effect.mapError((cause) =>
@@ -334,6 +333,49 @@ export const make = Effect.gen(function* () {
     return result.stdout;
   });
 
+  // The process runner drains stdout beyond the preview limit. Keep only line prefixes
+  // and counters so even a single huge line cannot grow the retained patch.
+  const collectStats = (stats: Map<string, ReviewDiffFileStat>) => {
+    const decoder = new TextDecoder();
+    let pending = "";
+    let oldPath: string | null = null;
+    let current: { additions: number; deletions: number } | null = null;
+    const line = (value: string) => {
+      if (value.startsWith("diff --git ")) {
+        oldPath = null;
+        current = null;
+      } else if (current) {
+        if (value.startsWith("+")) current.additions++;
+        else if (value.startsWith("-")) current.deletions++;
+      } else if (value.startsWith("--- ")) {
+        oldPath =
+          value === "--- /dev/null"
+            ? null
+            : unquoteGitPatchPath(value.slice(4).split("\t", 1)[0]!).replace(/^a\//, "");
+      } else if (value.startsWith("+++ ")) {
+        const path =
+          value === "+++ /dev/null"
+            ? oldPath
+            : unquoteGitPatchPath(value.slice(4).split("\t", 1)[0]!).replace(/^b\//, "");
+        if (!path || !safeRelative(path)) return;
+        const stat = {
+          path,
+          previousPath: oldPath !== path && oldPath && safeRelative(oldPath) ? oldPath : null,
+          additions: 0,
+          deletions: 0,
+        };
+        stats.set(path, stat);
+        current = stat;
+      }
+    };
+    return (chunk: Uint8Array) => {
+      const lines = decoder.decode(chunk, { stream: true }).split("\n");
+      lines[0] = pending + lines[0];
+      pending = lines.pop()!.slice(0, 16384);
+      for (const value of lines) line(value);
+    };
+  };
+
   const readDiff = Effect.fn("ArcVcsDriver.readDiff")(function* (
     cwd: string,
     file?: { path: string; previousPath: string | null },
@@ -346,8 +388,10 @@ export const make = Effect.gen(function* () {
     if (file && selected.some((name) => !safeRelative(name)))
       return yield* invalid(cwd, "readDiff", "File paths must stay within the project.");
     const revisions = [range.from, ...(range.to ? [range.to] : [])];
+    const stats = new Map<string, ReviewDiffFileStat>();
     const result = yield* execute({
       operation: "ArcVcsDriver.readDiff",
+      onStdoutChunk: collectStats(stats),
       cwd,
       args: [
         "diff",
@@ -368,16 +412,38 @@ export const make = Effect.gen(function* () {
     let remaining = result.stdoutTruncated
       ? 0
       : MAX_PATCH_BYTES - new TextEncoder().encode(diff).byteLength;
+    // Bound the extra reads for counts when many untracked files exceed the patch budget.
+    let untrackedBytes = 0;
+    let extraReads = 0;
     for (const entry of changed?.entries ?? []) {
       if (!entry.untracked || (file && !selected.includes(entry.path))) continue;
-      if (remaining <= 0) {
+      if (
+        untrackedBytes >= MAX_METADATA_BYTES ||
+        (truncated && extraReads >= MAX_EXTRA_UNTRACKED_READS)
+      ) {
         truncated = true;
         break;
       }
+      if (truncated) extraReads++;
       // Broken or escaping symlinks and unreadable files must not fail the whole status.
       const content = yield* readFile(cwd, entry.path).pipe(Effect.orElseSucceed(() => null));
       if (content === null) continue;
       if (content.kind === "too-large") {
+        truncated = true;
+        continue;
+      }
+      untrackedBytes += content.kind === "text" ? Buffer.byteLength(content.text) : content.size;
+      if (content.kind === "text") {
+        stats.set(entry.path, {
+          path: entry.path,
+          previousPath: null,
+          additions:
+            (content.text.match(/\n/g)?.length ?? 0) +
+            (content.text && !content.text.endsWith("\n") ? 1 : 0),
+          deletions: 0,
+        });
+      }
+      if (remaining <= 0) {
         truncated = true;
         continue;
       }
@@ -396,30 +462,6 @@ export const make = Effect.gen(function* () {
       }
       diff += patch;
       remaining -= bytes;
-    }
-    const parsed = yield* Effect.try({
-      try: () => parsePatch(diff),
-      catch: (cause) => invalid(cwd, "readDiff", "Arc returned an invalid patch.", cause),
-    });
-    const stats = new Map<string, ReviewDiffFileStat>();
-    for (const patch of parsed) {
-      const newPath = patch.newFileName && unquoteGitPatchPath(patch.newFileName);
-      const oldPath = patch.oldFileName && unquoteGitPatchPath(patch.oldFileName);
-      const filePath =
-        newPath && newPath !== "/dev/null"
-          ? newPath.replace(/^b\//, "")
-          : oldPath?.replace(/^a\//, "");
-      if (!filePath || !safeRelative(filePath)) continue;
-      const lines = patch.hunks.flatMap((hunk) => hunk.lines);
-      stats.set(filePath, {
-        path: filePath,
-        previousPath:
-          oldPath && oldPath !== "/dev/null" && oldPath.replace(/^a\//, "") !== filePath
-            ? oldPath.replace(/^a\//, "")
-            : null,
-        additions: lines.filter((line) => line.startsWith("+")).length,
-        deletions: lines.filter((line) => line.startsWith("-")).length,
-      });
     }
     const untracked = (changed?.entries ?? []).filter(
       (entry) => entry.untracked && (!file || selected.includes(entry.path)),
@@ -582,26 +624,47 @@ export const make = Effect.gen(function* () {
         !input.file && !input.ignoreWhitespace
           ? readWorkingCopy(input.cwd)
           : readDiff(input.cwd, input.file, input.ignoreWhitespace);
-      const [workingCopy, base] = yield* Effect.all(
-        [
-          kind === "branch-range" ? Effect.succeed(null) : loadWorkingCopy(),
-          kind === "working-tree"
-            ? Effect.succeed(null)
-            : resolveBase(input.cwd, input.baseRef, MERGE_BASE_PREVIEW_WAIT),
-        ],
-        { concurrency: 2 },
-      );
+      // Status can take longer than the merge-base budget. Start both immediately and
+      // only charge the time a user actually spends waiting for the comparison.
+      const working = yield* (
+        kind === "branch-range"
+          ? changedFiles(input.cwd).pipe(Effect.map((changed) => ({ changed, workingCopy: null })))
+          : loadWorkingCopy().pipe(
+              Effect.map((workingCopy) => ({ changed: workingCopy.changed, workingCopy })),
+            )
+      ).pipe(Effect.forkChild);
+      const base =
+        kind === "working-tree"
+          ? null
+          : yield* resolveBase(input.cwd, input.baseRef, {
+              previewReady: Fiber.await(working).pipe(Effect.asVoid),
+            });
+      const { workingCopy, changed } = yield* Fiber.join(working);
       const uncommitted =
-        !workingCopy && !base && !input.file && !input.baseRef
-          ? yield* loadWorkingCopy()
+        !workingCopy && !base && !input.file && !input.baseRef && changed
+          ? yield* readDiff(input.cwd, undefined, input.ignoreWhitespace, { from: "HEAD", changed })
           : workingCopy;
-      // Like Git, the branch range runs from the merge-base to the working copy, not to HEAD.
-      const branch = base
-        ? yield* readDiff(input.cwd, input.file, input.ignoreWhitespace, {
-            from: base.mergeBase,
-            changed: uncommitted?.changed ?? (yield* changedFiles(input.cwd)),
-          })
-        : null;
+      // A checkout can change while the PR or the working-copy diff is being read.
+      const checkoutChanged = () =>
+        invalid(
+          input.cwd,
+          "getDiffPreview",
+          "The checkout changed while reading changes. Refresh the comparison.",
+        );
+      if (base?.branch && changed?.branch && base.branch !== changed.branch)
+        return yield* checkoutChanged();
+      const branch =
+        base && changed
+          ? yield* readDiff(input.cwd, input.file, input.ignoreWhitespace, {
+              from: base.mergeBase,
+              changed,
+            })
+          : null;
+      if (base && branch) {
+        const after = yield* readInfo(input.cwd);
+        if (after.branch !== base.branch || (after.hash && after.hash !== base.head))
+          return yield* checkoutChanged();
+      }
       const sources: ReviewDiffPreviewSource[] = [];
       if (uncommitted)
         sources.push({

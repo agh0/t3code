@@ -1,4 +1,5 @@
 import * as Cache from "effect/Cache";
+import * as Clock from "effect/Clock";
 import * as Data from "effect/Data";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
@@ -7,6 +8,7 @@ import * as Fiber from "effect/Fiber";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 import { VcsRepositoryDetectionError, type VcsError } from "@t3tools/contracts";
+import * as ArcChangeOps from "./ArcChangeOps.ts";
 import type * as VcsDriver from "./VcsDriver.ts";
 
 const COMMIT_ID = /^[0-9a-f]{40}$/i;
@@ -34,6 +36,31 @@ const decodeReflogEntry = decodeJson(
     time: Schema.optional(Schema.String),
   }),
 );
+const decodeRequestHistory = decodeJson(
+  Schema.Struct({
+    source_branch: Schema.String,
+    target_branch: Schema.String,
+    iterations: Schema.Array(
+      Schema.Struct({
+        action: Schema.Literal("commit"),
+        commit: Schema.String.check(Schema.isPattern(COMMIT_ID)),
+      }),
+    ),
+  }),
+);
+type ReviewRequest = Pick<VcsDriver.VcsChangeRequest, "state" | "number" | "baseRef" | "updatedAt">;
+class ReviewKey extends Data.Class<{
+  root: string;
+  branchKey: string;
+  remote: string;
+}> {}
+class RequestHistoryKey extends Data.Class<{
+  root: string;
+  remote: string;
+  target: string;
+  number: number;
+  updatedAt: string | null;
+}> {}
 const decodeCommitRefs = decodeJson(
   Schema.Array(
     Schema.Struct({
@@ -59,10 +86,11 @@ export const make = Effect.fn("ArcBranchBase.make")(function* (
 ) {
   const tracked = new Map<string, string>();
   const requests = new Map<string, string>();
+  const lastReviews = new Map<string, ReviewRequest>();
   const rebaseTargets = new Map<string, string>();
   const keyOf = (root: string, branch: string, generation: string) =>
     `${root}\0${branch}\0${generation}`;
-  const rememberBounded = (map: Map<string, string>, key: string, ref: string) => {
+  const rememberBounded = <A>(map: Map<string, A>, key: string, ref: A) => {
     map.delete(key);
     if (map.size >= 256) {
       const oldest = map.keys().next().value;
@@ -264,21 +292,156 @@ export const make = Effect.fn("ArcBranchBase.make")(function* (
           : undefined;
     const serverRef = (ref: string) =>
       ref.startsWith(`${mount.repository}/`) ? ref : `${mount.repository}/${ref}`;
-    const requested = key ? requests.get(key) : undefined;
+    const isShared = (ref: string | null): ref is string =>
+      ref !== null &&
+      ref.startsWith(`${mount.repository}/`) &&
+      !ref.startsWith(`${mount.repository}/${USER_BRANCH_PREFIX}`);
+    const requested = key && info.remote ? requests.get(`${key}\0${info.remote}`) : undefined;
     const fallback = shared
       ? serverRef(shared)
-      : (history.createdFrom ?? serverRef(requested ?? mount.default_branch));
-    return { root, head, info, mount, history, fallback, serverRef, shared, requested, key };
+      : (history.createdFrom ?? serverRef(mount.default_branch));
+    return {
+      root,
+      head,
+      info,
+      mount,
+      history,
+      fallback,
+      serverRef,
+      isShared,
+      shared,
+      requested,
+      key,
+    };
+  });
+  const recordReview = (key: string, pr: ReviewRequest | null) => {
+    if (pr?.state === "open") rememberBounded(lastReviews, key, pr);
+    else lastReviews.delete(key);
+  };
+  const reviewRequests = yield* Cache.makeWith(
+    ({ root, remote, branchKey }: ReviewKey): Effect.Effect<ReviewRequest | null, VcsError> =>
+      ArcChangeOps.findChangeRequest(execute, root, remote).pipe(
+        Effect.tap((pr) => Effect.sync(() => recordReview(`${branchKey}\0${remote}`, pr))),
+      ),
+    {
+      capacity: 256,
+      timeToLive: (exit) => (Exit.isSuccess(exit) ? Duration.seconds(30) : Duration.zero),
+    },
+  );
+  // Only history by PR number excludes local reflog entries. The cached parent belongs
+  // to the submitted revision. Check it against the current checkout on every read.
+  const requestParents = yield* Cache.makeWith(
+    Effect.fn("ArcBranchBase.requestParent")(function* ({
+      root,
+      remote,
+      target,
+      number,
+    }: RequestHistoryKey) {
+      const result = yield* run(root, ["pr", "history", "--json", String(number)]);
+      const history = yield* decodeRequestHistory(result.stdout);
+      const first = history.iterations.at(-1);
+      if (!first || history.source_branch !== remote || history.target_branch !== target)
+        return null;
+      return yield* revision(root, `${first.commit}^`);
+    }),
+    {
+      capacity: 256,
+      timeToLive: (exit) =>
+        Exit.isSuccess(exit) && exit.value ? Duration.minutes(5) : Duration.seconds(5),
+    },
+  );
+  // The lookup can still populate the cache after its caller stops waiting.
+  const bounded = Effect.fnUntraced(function* <A, E>(
+    effect: Effect.Effect<A, E>,
+    maxMs: number,
+    ready?: Effect.Effect<void>,
+  ) {
+    const fiber = yield* effect.pipe(Effect.forkDetach);
+    const limit = (ready ?? Effect.void).pipe(
+      Effect.andThen(Effect.sleep(Duration.millis(Math.max(0, maxMs)))),
+      Effect.as(null),
+    );
+    return yield* Effect.raceFirst(Fiber.join(fiber), limit);
+  });
+  const reviewBase = Effect.fn("ArcBranchBase.reviewBase")(function* (
+    key: ReviewKey,
+    state: Effect.Success<ReturnType<typeof context>>,
+  ) {
+    const { root, remote, branchKey } = key;
+    const { head, serverRef } = state;
+    const deadline = (yield* Clock.currentTimeMillis) + 5000;
+    const last = lastReviews.get(`${branchKey}\0${remote}`);
+    const status = yield* Cache.get(reviewRequests, key).pipe(Effect.forkDetach);
+    const pr = yield* Fiber.join(status).pipe(
+      Effect.timeoutOption(Duration.seconds(last ? 1 : 5)),
+      Effect.map(Option.getOrElse(() => last)),
+      Effect.orElseSucceed(() => last),
+    );
+    if (pr?.state !== "open") return null;
+    const target = serverRef(pr.baseRef);
+    const tip = yield* revision(root, target).pipe(
+      Effect.flatMap((sha) => mergeBase(root, sha, head)),
+      Effect.orElseSucceed(() => null),
+      Effect.forkDetach,
+    );
+    const parent = yield* bounded(
+      Effect.gen(function* () {
+        const sha = yield* Cache.get(
+          requestParents,
+          new RequestHistoryKey({
+            root,
+            remote,
+            target: pr.baseRef,
+            number: pr.number,
+            updatedAt: pr.updatedAt ?? null,
+          }),
+        );
+        return sha && (yield* mergeBase(root, sha, head)) === sha ? sha : null;
+      }).pipe(Effect.orElseSucceed(() => null)),
+      deadline - (yield* Clock.currentTimeMillis),
+    );
+    // A tracking ref may predate the PR. Only advance a verified parent when a
+    // newer merge is proven. A slow or unavailable ref must not erase the parent.
+    const advance = Effect.gen(function* () {
+      const candidate = yield* Fiber.join(tip);
+      if (!candidate) return null;
+      if (!parent) return { baseRef: target, mergeBase: candidate };
+      if (candidate !== parent && (yield* mergeBase(root, parent, candidate)) === parent)
+        return { baseRef: candidate, mergeBase: candidate };
+      return null;
+    }).pipe(Effect.orElseSucceed(() => null));
+    const remaining = deadline - (yield* Clock.currentTimeMillis);
+    const newer = yield* bounded(advance, parent ? Math.min(1000, remaining) : remaining);
+    return newer ?? (parent ? { baseRef: parent, mergeBase: parent } : null);
   });
   const resolve = Effect.fn("ArcBranchBase.resolve")(
     function* (
       cwd: string,
       explicitBaseRef?: string | null,
-      wait = Duration.infinity,
-      observedInfo?: BranchInfo,
+      options: { observedInfo?: BranchInfo; previewReady?: Effect.Effect<void> } = {},
     ) {
+      const { observedInfo, previewReady } = options;
+      const readState = context(cwd, !explicitBaseRef, observedInfo);
+      const state = yield* previewReady ? bounded(readState, 2000, previewReady) : readState;
+      if (!state) return null;
+      const { remote, branch } = state.info;
+      if (
+        !explicitBaseRef &&
+        !observedInfo &&
+        state.key &&
+        remote?.startsWith(USER_BRANCH_PREFIX) &&
+        (state.history.incompleteRebase ||
+          (!state.shared &&
+            !state.history.rebasedOnto &&
+            !state.isShared(state.history.createdFrom)))
+      ) {
+        const review = yield* reviewBase(
+          new ReviewKey({ root: state.root, branchKey: state.key, remote }),
+          state,
+        );
+        if (review) return { ...review, head: state.head, branch };
+      }
       const lookup = Effect.gen(function* () {
-        const state = yield* context(cwd, !explicitBaseRef, observedInfo);
         const named =
           !explicitBaseRef && state.history.rebasedOnto ? yield* targetForState(state) : null;
         let baseRef =
@@ -303,11 +466,9 @@ export const make = Effect.fn("ArcBranchBase.make")(function* (
         }
         const left = yield* revision(state.root, baseRef);
         const base = yield* mergeBase(state.root, left, state.head);
-        return base ? { baseRef, mergeBase: base, head: state.head } : null;
+        return base ? { baseRef, mergeBase: base, head: state.head, branch } : null;
       });
-      const fiber = yield* lookup.pipe(Effect.forkDetach);
-      const result = yield* Fiber.join(fiber).pipe(Effect.timeoutOption(wait));
-      return Option.getOrNull(result);
+      return yield* previewReady ? bounded(lookup, 2000, previewReady) : lookup;
     },
     (effect) => effect.pipe(Effect.orElseSucceed(() => null)),
   );
@@ -329,13 +490,7 @@ export const make = Effect.fn("ArcBranchBase.make")(function* (
         state.shared ? state.serverRef(state.shared) : null,
         state.history.createdFrom,
         state.requested ? state.serverRef(state.requested) : null,
-      ].flatMap((ref) =>
-        ref !== null &&
-        ref.startsWith(`${state.mount.repository}/`) &&
-        !ref.slice(state.mount.repository.length + 1).startsWith(USER_BRANCH_PREFIX)
-          ? [ref]
-          : [],
-      );
+      ].filter(state.isShared);
       if (!state.history.rebasedOnto) {
         if (named.length === 0 && state.history.createdFrom) return null;
         return (named[0] ?? state.serverRef(state.mount.default_branch)).slice(
@@ -403,15 +558,29 @@ export const make = Effect.fn("ArcBranchBase.make")(function* (
     const result = yield* Fiber.join(fiber).pipe(Effect.timeoutOption(wait));
     return Option.getOrNull(result);
   });
-  const remember = Effect.fn("ArcBranchBase.remember")(function* (
+  const rememberRequest = Effect.fn("ArcBranchBase.rememberRequest")(function* (
     cwd: string,
     branch: string,
-    ref: string,
-    kind: "tracked" | "request",
+    remote: string,
+    pr: ReviewRequest | null,
   ) {
     const root = yield* repositoryRoot(cwd);
     const generation = yield* generationOf(root, branch).pipe(Effect.orElseSucceed(() => ""));
-    rememberBounded(kind === "tracked" ? tracked : requests, keyOf(root, branch, generation), ref);
+    const branchKey = keyOf(root, branch, generation);
+    const requestKey = `${branchKey}\0${remote}`;
+    recordReview(requestKey, pr);
+    if (pr?.state === "open") rememberBounded(requests, requestKey, pr.baseRef);
+    else requests.delete(requestKey);
+    yield* Cache.set(reviewRequests, new ReviewKey({ root, branchKey, remote }), pr);
+  });
+  const rememberTracked = Effect.fn("ArcBranchBase.rememberTracked")(function* (
+    cwd: string,
+    branch: string,
+    ref: string,
+  ) {
+    const root = yield* repositoryRoot(cwd);
+    const generation = yield* generationOf(root, branch).pipe(Effect.orElseSucceed(() => ""));
+    rememberBounded(tracked, keyOf(root, branch, generation), ref);
   });
   const serverRef = Effect.fn("ArcBranchBase.serverRef")(
     function* (cwd: string, ref: string) {
@@ -444,6 +613,6 @@ export const make = Effect.fn("ArcBranchBase.make")(function* (
         ),
       ),
   );
-  return { resolve, target, remember, serverRef, defaultBranch };
+  return { resolve, target, rememberTracked, rememberRequest, serverRef, defaultBranch };
 });
 export type ArcBranchBase = Effect.Success<ReturnType<typeof make>>;

@@ -75,6 +75,9 @@ const fixture = Effect.fn("test.arcFixture")(function* () {
     head: string;
     defaultBranch: string;
     pr: string;
+    prStatus?: Effect.Effect<VcsProcess.VcsProcessOutput>;
+    prHistory: string;
+    streamedDiff?: string;
     diff: VcsProcess.VcsProcessOutput;
     status: VcsProcess.VcsProcessOutput;
     files: VcsProcess.VcsProcessOutput;
@@ -93,6 +96,7 @@ const fixture = Effect.fn("test.arcFixture")(function* () {
     head: HEAD,
     defaultBranch: "trunk",
     pr: "",
+    prHistory: "",
     mergeBase: Effect.succeed(output(JSON.stringify({ base: BASE, ahead: 2, behind: 0 }))),
     log: output(`${logEntry(COMMIT, "Second\n\nBody")}\n${logEntry(PARENT, "First")}\n`),
     diff: output(patch),
@@ -139,7 +143,10 @@ const fixture = Effect.fn("test.arcFixture")(function* () {
             stdoutTruncated: input.args.at(-1) === "HEAD" && responses.headReflogTruncated,
           });
         case "pr":
-          return Effect.succeed(output(responses.pr));
+          if (input.args[1] === "status" && responses.prStatus) return responses.prStatus;
+          return Effect.succeed(
+            output(input.args[1] === "history" ? responses.prHistory : responses.pr),
+          );
         case "merge-base": {
           const base = responses.mergeBases.get(`${input.args[3]}:${input.args[4]}`);
           return base ? Effect.succeed(output(JSON.stringify({ base }))) : responses.mergeBase;
@@ -162,9 +169,18 @@ const fixture = Effect.fn("test.arcFixture")(function* () {
         case "status":
           return Effect.succeed({
             ...responses.status,
-            stdout: responses.status.stdout || JSON.stringify(status),
+            stdout:
+              responses.status.stdout ||
+              JSON.stringify({
+                ...status,
+                branch_info: { local: { name: JSON.parse(responses.info).branch } },
+              }),
           });
         case "diff":
+          if (!input.args.includes("--name-status") && input.onStdoutChunk) {
+            const bytes = new TextEncoder().encode(responses.streamedDiff ?? responses.diff.stdout);
+            for (const byte of bytes) input.onStdoutChunk(Uint8Array.of(byte));
+          }
           return Effect.succeed(
             input.args.includes("--name-status")
               ? output(
@@ -306,6 +322,9 @@ describe("ArcVcsDriver", () => {
     () =>
       Effect.gen(function* () {
         const { driver, cwd, responses } = yield* fixture();
+        responses.streamedDiff =
+          responses.diff.stdout +
+          "diff --git a/listed.txt b/listed.txt\n--- /dev/null\n+++ b/listed.txt\n@@ -0,0 +1,2 @@\n+++ first\n+last\n";
         responses.diff = {
           ...responses.diff,
           stdout: responses.diff.stdout.slice(0, -5),
@@ -320,6 +339,22 @@ describe("ArcVcsDriver", () => {
           "new file.txt",
           "tracked.txt",
         ]);
+        const range = preview.sources[1]!;
+        assert.equal(range.diff, "");
+        assert.deepEqual(
+          range.files?.find((file) => file.path === "listed.txt"),
+          {
+            path: "listed.txt",
+            previousPath: null,
+            additions: 2,
+            deletions: 0,
+          },
+        );
+        assert.equal(range.files?.find((file) => file.path === "tracked.txt")?.deletions, 1);
+        assert.equal(
+          preview.sources[0]?.files?.find((file) => file.path === "new file.txt")?.additions,
+          2,
+        );
         responses.status = { ...responses.status, stdoutTruncated: true };
         assert.equal(
           (yield* driver.workingTree.localStatus({ cwd }).pipe(Effect.flip))._tag,
@@ -602,6 +637,168 @@ describe("ArcVcsDriver", () => {
         (yield* driver.workingTree.getDiffPreview({ cwd })).sources[1]?.baseRef,
         "arcadia/trunk",
       );
+    }).pipe(Effect.provide(TestLayer)),
+  );
+
+  it.effect("uses the submitted PR range over a local creation branch and stale remote tip", () =>
+    Effect.gen(function* () {
+      const { driver, cwd, responses, calls } = yield* fixture();
+      const remote = "users/test/topic";
+      responses.info = JSON.stringify({ branch: "wp/topic", remote });
+      responses.reflog = [
+        { before: PARENT, after: HEAD, description: "rebase: finished" },
+        { after: COMMIT, description: "branch: created from wp/other" },
+      ]
+        .map((entry) => JSON.stringify(entry))
+        .join("\n");
+      responses.headReflog = JSON.stringify({ after: HEAD, description: "rebase: finished" });
+      responses.revisions.set("arcadia/wp/other", "");
+      responses.revisions.set("wp/other", COMMIT);
+      responses.revisions.set("arcadia/releases/master", PARENT);
+      responses.mergeBases.set(`${BASE}:${PARENT}`, PARENT);
+      responses.revisions.set(`${COMMIT}^`, BASE);
+      for (const sha of [BASE, COMMIT, PARENT]) responses.mergeBases.set(`${sha}:${HEAD}`, sha);
+      responses.pr = JSON.stringify({
+        id: 123,
+        from_branch: remote,
+        to_branch: "releases/master",
+        status: "open",
+      });
+      responses.prHistory = JSON.stringify({
+        source_branch: remote,
+        target_branch: "releases/master",
+        iterations: [
+          { action: "commit", commit: HEAD },
+          { action: "commit", commit: COMMIT },
+        ],
+      });
+      const preview = (baseRef?: string) => driver.workingTree.getDiffPreview({ cwd, baseRef });
+      assert.equal((yield* preview("wp/other")).sources[1]?.baseRef, "wp/other");
+      assert.ok(!calls.some((call) => call.args[0] === "pr"));
+      assert.equal((yield* preview()).sources[1]?.baseRef, BASE);
+      yield* driver.changes.remoteStatus(cwd);
+      assert.equal((yield* preview()).sources[1]?.baseRef, BASE);
+      assert.equal(
+        (yield* preview("arcadia/releases/master")).sources[1]?.baseRef,
+        "arcadia/releases/master",
+      );
+      yield* driver.workingTree.getBranchCommits({ cwd });
+      assert.ok(calls.some((call) => call.args.includes(`${BASE}..${HEAD}`)));
+      assert.equal(calls.filter((call) => call.args[1] === "history").length, 1);
+      const local = "d".repeat(40);
+      responses.head = local;
+      responses.mergeBases.set(`${BASE}:${local}`, BASE);
+      responses.mergeBases.set(`${PARENT}:${local}`, PARENT);
+      assert.equal((yield* preview()).sources[1]?.baseRef, BASE);
+      const merged = "e".repeat(40);
+      responses.revisions.set("arcadia/releases/master", merged);
+      responses.mergeBases.set(`${merged}:${local}`, merged);
+      responses.mergeBases.set(`${BASE}:${merged}`, BASE);
+      assert.equal((yield* preview()).sources[1]?.baseRef, merged);
+      responses.revisions.set("arcadia/releases/master", "");
+      responses.head = "f".repeat(40);
+      responses.mergeBases.set(`${BASE}:${responses.head}`, PARENT);
+      assert.equal((yield* preview()).sources[1]?.baseRef, "wp/other");
+      responses.head = HEAD;
+      yield* TestClock.adjust(Duration.seconds(31));
+      responses.pr = "offline";
+      assert.equal((yield* preview()).sources[1]?.baseRef, BASE);
+      responses.pr = JSON.stringify({
+        id: 123,
+        from_branch: remote,
+        to_branch: "releases/master",
+        status: "open",
+      });
+      responses.reflog = responses.reflog.replace("wp/other", "trunk");
+      responses.info = JSON.stringify({ branch: "wp/topic", remote: "trunk" });
+      yield* driver.changes.branchState(cwd);
+      responses.info = JSON.stringify({ branch: "wp/topic", remote });
+      assert.equal((yield* preview()).sources[1]?.baseRef, BASE);
+      responses.reflog = responses.reflog.replace("trunk", "wp/other");
+      responses.info = JSON.stringify({ branch: "wp/another", remote: "users/test/another" });
+      assert.equal((yield* preview()).sources[1]?.baseRef, "wp/other");
+      responses.info = JSON.stringify({ branch: "wp/topic", remote });
+      responses.pr = responses.pr.replace('"open"', '"closed"');
+      yield* driver.changes.remoteStatus(cwd);
+      assert.equal((yield* preview()).sources[1]?.baseRef, "wp/other");
+    }).pipe(Effect.provide(TestLayer)),
+  );
+
+  it.effect("retains a verified PR parent when checking for a newer merge base stalls", () =>
+    Effect.gen(function* () {
+      const { driver, cwd, responses } = yield* fixture();
+      const remote = "users/test/topic";
+      responses.info = JSON.stringify({ branch: "topic", remote });
+      responses.pr = JSON.stringify({
+        id: 123,
+        from_branch: remote,
+        to_branch: "releases/master",
+        status: "open",
+      });
+      responses.prHistory = JSON.stringify({
+        source_branch: remote,
+        target_branch: "releases/master",
+        iterations: [{ action: "commit", commit: HEAD }],
+      });
+      responses.revisions.set(`${HEAD}^`, BASE);
+      responses.mergeBases.set(`${BASE}:${HEAD}`, BASE);
+      responses.mergeBases.set(`${PARENT}:${HEAD}`, PARENT);
+      const started = yield* Deferred.make<void>();
+      const release = yield* Deferred.make<void>();
+      responses.mergeBase = Deferred.succeed(started, undefined).pipe(
+        Effect.andThen(Deferred.await(release)),
+        Effect.as(output(JSON.stringify({ base: PARENT }))),
+      );
+      const pending = yield* driver.workingTree
+        .getDiffPreview({ cwd, sourceKind: "branch-range" })
+        .pipe(Effect.forkChild);
+      yield* Deferred.await(started);
+      yield* TestClock.adjust(Duration.seconds(6));
+      yield* Deferred.succeed(release, undefined);
+      assert.equal((yield* Fiber.join(pending)).sources[0]?.baseRef, BASE);
+
+      responses.prHistory = "";
+      responses.revisions.set("arcadia/releases/master", "");
+      yield* TestClock.adjust(Duration.minutes(6));
+      yield* driver.changes.remoteStatus(cwd);
+      const fallback = yield* driver.workingTree.getDiffPreview({
+        cwd,
+        sourceKind: "branch-range",
+      });
+      assert.equal(fallback.sources[0]?.baseRef, "arcadia/trunk");
+    }).pipe(Effect.provide(TestLayer)),
+  );
+
+  it.effect("keeps the local comparison available during a slow PR lookup", () =>
+    Effect.gen(function* () {
+      const { driver, cwd, responses } = yield* fixture();
+      responses.info = JSON.stringify({ branch: "topic", remote: "users/test/topic" });
+      const started = yield* Deferred.make<void>();
+      const release = yield* Deferred.make<void>();
+      responses.prStatus = Deferred.succeed(started, undefined).pipe(
+        Effect.andThen(Deferred.await(release)),
+        Effect.as(output("{}")),
+      );
+      const pending = yield* driver.workingTree
+        .getDiffPreview({ cwd, sourceKind: "branch-range" })
+        .pipe(Effect.forkChild);
+      yield* Deferred.await(started);
+      yield* TestClock.adjust(Duration.seconds(6));
+      yield* Deferred.succeed(release, undefined);
+      assert.equal((yield* Fiber.join(pending)).sources[0]?.baseRef, "arcadia/trunk");
+    }).pipe(Effect.provide(TestLayer)),
+  );
+
+  it.effect("never labels an old comparison with a different checkout's branch", () =>
+    Effect.gen(function* () {
+      const { driver, cwd, responses, status } = yield* fixture();
+      responses.status = output(
+        JSON.stringify({ ...status, branch_info: { local: { name: "other" } } }),
+      );
+      const failure = yield* driver.workingTree
+        .getDiffPreview({ cwd, sourceKind: "branch-range" })
+        .pipe(Effect.flip);
+      assert.equal(failure._tag, "VcsRepositoryDetectionError");
     }).pipe(Effect.provide(TestLayer)),
   );
 

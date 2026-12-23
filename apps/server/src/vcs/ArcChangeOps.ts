@@ -107,19 +107,64 @@ export interface ArcChangeOpsInput {
   readonly branchBase: ArcBranchBase.ArcBranchBase;
 }
 
+const invalid = (cwd: string, operation: string, detail: string, cause?: unknown) =>
+  new VcsRepositoryDetectionError({
+    cwd,
+    operation: `ArcVcsDriver.${operation}`,
+    detail,
+    ...(cause === undefined ? {} : { cause }),
+  });
+
+export const findChangeRequest = Effect.fn("ArcVcsDriver.findChangeRequest")(function* (
+  execute: ArcChangeOpsInput["execute"],
+  cwd: string,
+  headRef: string,
+) {
+  const result = yield* execute({
+    operation: "ArcVcsDriver.findChangeRequest",
+    cwd,
+    args: ["pr", "status", "--json", headRef],
+    allowNonZeroExit: true,
+    maxOutputBytes: MAX_METADATA_BYTES,
+  });
+  if (result.exitCode !== 0) {
+    if (MISSING_PULL_REQUEST.test(`${result.stderr}\n${result.stdout}`)) return null;
+    return yield* new VcsProcessExitError({
+      operation: "ArcVcsDriver.findChangeRequest",
+      command: "arc pr",
+      cwd,
+      exitCode: result.exitCode,
+      detail: lastOutputLine(result) ?? "Arc exited with a non-zero status.",
+    });
+  }
+  const pr = yield* decodePullRequest(result.stdout).pipe(
+    Effect.mapError((cause) =>
+      invalid(cwd, "findChangeRequest", "Arc returned invalid pull request metadata.", cause),
+    ),
+  );
+  if (pr.from_branch !== undefined && pr.from_branch !== headRef) return null;
+  const updatedAt =
+    pr.updated_at === undefined
+      ? null
+      : DateTime.formatIso(DateTime.makeUnsafe(pr.updated_at.seconds * 1000));
+  return {
+    number: pr.id,
+    title: pr.summary?.trim() || `PR ${pr.id}`,
+    url: pr.url || `${ARCANUM_REVIEW_URL}${pr.id}`,
+    baseRef: pr.to_branch || "trunk",
+    headRef,
+    state: changeRequestState(pr.status),
+    ...(pr.status === "draft" ? { isDraft: true } : {}),
+    updatedAt,
+  } satisfies VcsDriver.VcsChangeRequest;
+});
+
 export const make = ({
   execute,
   readDiff,
   safeRelative,
   branchBase,
 }: ArcChangeOpsInput): VcsDriver.VcsChangeOps => {
-  const invalid = (cwd: string, operation: string, detail: string, cause?: unknown) =>
-    new VcsRepositoryDetectionError({
-      cwd,
-      operation: `ArcVcsDriver.${operation}`,
-      detail,
-      ...(cause === undefined ? {} : { cause }),
-    });
   const unsupported = (operation: string, detail: string) =>
     new VcsUnsupportedOperationError({
       kind: "arc",
@@ -185,7 +230,7 @@ export const make = ({
     const branch = info.branch || null;
     const remote = info.remote || null;
     const published = remote?.startsWith(USER_BRANCH_PREFIX) === true;
-    if (branch && remote && !published) yield* branchBase.remember(cwd, branch, remote, "tracked");
+    if (branch && remote && !published) yield* branchBase.rememberTracked(cwd, branch, remote);
     const baseRef = yield* branchBase
       .target(cwd, purpose === "pr" ? Duration.infinity : Duration.seconds(2), info)
       .pipe(Effect.orElseSucceed(() => null));
@@ -212,13 +257,12 @@ export const make = ({
     function* (
       cwd: string,
       base: string | null,
-      info?: Effect.Success<ReturnType<typeof readInfo>>,
+      info: Effect.Success<ReturnType<typeof readInfo>>,
     ) {
       const comparison = yield* branchBase.resolve(
         cwd,
         base ? yield* branchBase.serverRef(cwd, base) : undefined,
-        Duration.infinity,
-        info,
+        { observedInfo: info },
       );
       if (!comparison) return null;
       return (yield* readLog(cwd, [
@@ -234,49 +278,6 @@ export const make = ({
         Effect.orElseSucceed(() => null),
       ),
   );
-
-  const findChangeRequest = Effect.fn("ArcVcsDriver.findChangeRequest")(function* (
-    cwd: string,
-    headRef: string,
-  ) {
-    const result = yield* execute({
-      operation: "ArcVcsDriver.findChangeRequest",
-      cwd,
-      args: ["pr", "status", "--json", headRef],
-      allowNonZeroExit: true,
-      maxOutputBytes: MAX_METADATA_BYTES,
-    });
-    if (result.exitCode !== 0) {
-      if (MISSING_PULL_REQUEST.test(`${result.stderr}\n${result.stdout}`)) return null;
-      return yield* new VcsProcessExitError({
-        operation: "ArcVcsDriver.findChangeRequest",
-        command: "arc pr",
-        cwd,
-        exitCode: result.exitCode,
-        detail: lastOutputLine(result) ?? "Arc exited with a non-zero status.",
-      });
-    }
-    const pr = yield* decodePullRequest(result.stdout).pipe(
-      Effect.mapError((cause) =>
-        invalid(cwd, "findChangeRequest", "Arc returned invalid pull request metadata.", cause),
-      ),
-    );
-    if (pr.from_branch !== undefined && pr.from_branch !== headRef) return null;
-    const updatedAt =
-      pr.updated_at === undefined
-        ? null
-        : DateTime.formatIso(DateTime.makeUnsafe(pr.updated_at.seconds * 1000));
-    return {
-      number: pr.id,
-      title: pr.summary?.trim() || `PR ${pr.id}`,
-      url: pr.url || `${ARCANUM_REVIEW_URL}${pr.id}`,
-      baseRef: pr.to_branch || "trunk",
-      headRef,
-      state: changeRequestState(pr.status),
-      ...(pr.status === "draft" ? { isDraft: true } : {}),
-      updatedAt,
-    } satisfies VcsDriver.VcsChangeRequest;
-  });
 
   // `arc push` and `arc pr create --push` write to the tracked branch, which may be a colleague's.
   const rejectForeignUpstream = (
@@ -334,12 +335,17 @@ export const make = ({
   return {
     validatePush: (cwd) => validatePush(cwd).pipe(Effect.asVoid),
     branchState,
-    findChangeRequest,
+    findChangeRequest: (cwd, headRef) => findChangeRequest(execute, cwd, headRef),
     remoteStatus: Effect.fn("ArcVcsDriver.remoteStatus")(function* (cwd) {
       const { state, info } = yield* readBranchState(cwd);
       const pr =
         state.upstream !== null && state.branch !== state.defaultBranch
-          ? yield* findChangeRequest(cwd, state.upstream).pipe(
+          ? yield* findChangeRequest(execute, cwd, state.upstream).pipe(
+              Effect.tap((request) =>
+                state.branch && state.upstream
+                  ? branchBase.rememberRequest(cwd, state.branch, state.upstream, request)
+                  : Effect.void,
+              ),
               Effect.catch((error) =>
                 Effect.logWarning("Arc pull request lookup failed.", {
                   errorTag: error._tag,
@@ -347,7 +353,6 @@ export const make = ({
               ),
             )
           : null;
-      if (pr && state.branch) yield* branchBase.remember(cwd, state.branch, pr.baseRef, "request");
       const aheadOfDefaultCount =
         state.upstream !== null && pr?.state !== "open" && state.commitSha
           ? yield* countAheadOfBase(cwd, state.baseRef, info)
@@ -385,7 +390,7 @@ export const make = ({
       function* (cwd, name, inheritedBaseRef, expected) {
         yield* verifyCheckout(cwd, expected);
         yield* run(cwd, "createBranch", ["checkout", "--no-track", "-b", name]);
-        if (inheritedBaseRef) yield* branchBase.remember(cwd, name, inheritedBaseRef, "tracked");
+        if (inheritedBaseRef) yield* branchBase.rememberTracked(cwd, name, inheritedBaseRef);
       },
     ),
     commit: Effect.fn("ArcVcsDriver.commit")(function* (cwd, message, expected, filePaths) {
@@ -423,7 +428,7 @@ export const make = ({
         ? info.branch
         : `${userPrefix}${info.branch}`;
       if (info.remote) {
-        yield* branchBase.remember(cwd, info.branch, info.remote, "tracked");
+        yield* branchBase.rememberTracked(cwd, info.branch, info.remote);
         yield* verifyCheckout(cwd, expected);
       }
       yield* run(cwd, "push", ["push", "--set-upstream", upstream], {
@@ -450,12 +455,9 @@ export const make = ({
           "readRangeContext",
           "The PR target changed. Refresh the branch state or create the PR from the terminal with an explicit target.",
         );
-      const comparison = yield* branchBase.resolve(
-        cwd,
-        yield* branchBase.serverRef(cwd, baseRef),
-        Duration.infinity,
-        info,
-      );
+      const comparison = yield* branchBase.resolve(cwd, yield* branchBase.serverRef(cwd, baseRef), {
+        observedInfo: info,
+      });
       if (!comparison)
         return yield* invalid(
           cwd,
@@ -550,7 +552,12 @@ export const make = ({
         decodeCreatedPullRequest,
         { timeoutMs: WRITE_TIMEOUT_MS },
       );
-      if (info.branch) yield* branchBase.remember(input.cwd, info.branch, baseRef, "request");
+      yield* branchBase.rememberRequest(input.cwd, current.branch, current.remote, {
+        number: created.id,
+        baseRef,
+        state: "open",
+        updatedAt: null,
+      });
       return { number: created.id, url: created.url || `${ARCANUM_REVIEW_URL}${created.id}` };
     }),
   };
