@@ -12,7 +12,7 @@ import type {
   PullRequestComment,
   PullRequestReviewDecision,
   PullRequestState,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/pullRequest";
 import type { ProviderChangeRequestWatchFingerprint } from "@t3tools/source-control-core/server/PullRequestProvider";
 
 const OptionalString = Schema.optional(Schema.NullOr(Schema.String));

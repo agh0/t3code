@@ -1,4 +1,5 @@
-import { type PullRequestAction, SourceControlProviderKind } from "@t3tools/contracts";
+import type { PullRequestAction } from "@t3tools/contracts/pullRequest";
+import { SourceControlProviderKind } from "@t3tools/contracts/sourceControl";
 import {
   defineSourceControl,
   isChangeRequestInProjectRepository,

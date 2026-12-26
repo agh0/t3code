@@ -1,5 +1,5 @@
 import * as Effect from "effect/Effect";
-import { SourceControlProviderError } from "@t3tools/contracts";
+import { SourceControlProviderError } from "@t3tools/contracts/sourceControl";
 import type { SourceControlApiDiscoverySpec } from "@t3tools/source-control-core/server/discovery";
 import * as SourceControlProvider from "@t3tools/source-control-core/server/SourceControlProvider";
 

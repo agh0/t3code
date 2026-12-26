@@ -8,15 +8,15 @@ import * as Fiber from "effect/Fiber";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Path from "effect/Path";
-import { ChildProcessSpawner } from "effect/process";
+import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 import * as TestClock from "effect/testing/TestClock";
+import { CheckpointRef } from "@t3tools/contracts/baseSchemas";
 import {
-  CheckpointRef,
   VcsProcessExitError,
   VcsProcessSpawnError,
   VcsProcessTimeoutError,
   type VcsError,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/vcs";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as ArcVcsDriver from "./ArcVcsDriver.ts";
 import * as VcsProcess from "./VcsProcess.ts";

@@ -11,8 +11,12 @@ import * as Hex from "effect/encoding/Hex";
 import * as Path from "effect/Path";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
-import { VcsRepositoryDetectionError, VcsUnsupportedOperationError } from "@t3tools/contracts";
-import type { ReviewDiffFileStat, ReviewDiffPreviewSource, VcsError } from "@t3tools/contracts";
+import {
+  VcsRepositoryDetectionError,
+  VcsUnsupportedOperationError,
+  type VcsError,
+} from "@t3tools/contracts/vcs";
+import type { ReviewDiffFileStat, ReviewDiffPreviewSource } from "@t3tools/contracts/review";
 import { quoteGitPatchPath, unquoteGitPatchPath } from "@t3tools/shared/gitPatchPath";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as ArcChangeOps from "./ArcChangeOps.ts";
@@ -855,6 +859,7 @@ export const make = Effect.gen(function* () {
     copyCheckpointRef: () => unsupported("copyCheckpointRef"),
     copyCheckpointRefIfUnchanged: () => unsupported("copyCheckpointRefIfUnchanged"),
     restoreCheckpoint: () => unsupported("restoreCheckpoint"),
+    saveIndex: () => Effect.succeed(Effect.void),
     diffCheckpoints: () => unsupported("diffCheckpoints"),
     listAuthoredPaths: () => unsupported("listAuthoredPaths"),
     deleteCheckpointRefs: () => unsupported("deleteCheckpointRefs"),

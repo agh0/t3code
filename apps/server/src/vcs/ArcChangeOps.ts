@@ -7,8 +7,9 @@ import {
   VcsProcessExitError,
   VcsRepositoryDetectionError,
   VcsUnsupportedOperationError,
-} from "@t3tools/contracts";
-import type { ReviewDiffFileStat, VcsError } from "@t3tools/contracts";
+  type VcsError,
+} from "@t3tools/contracts/vcs";
+import type { ReviewDiffFileStat } from "@t3tools/contracts/review";
 import { quoteGitPatchPath } from "@t3tools/shared/gitPatchPath";
 import type * as VcsDriver from "./VcsDriver.ts";
 import type * as ArcBranchBase from "./ArcBranchBase.ts";

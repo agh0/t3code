@@ -7,7 +7,7 @@ import * as Exit from "effect/Exit";
 import * as Fiber from "effect/Fiber";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
-import { VcsRepositoryDetectionError, type VcsError } from "@t3tools/contracts";
+import { VcsRepositoryDetectionError, type VcsError } from "@t3tools/contracts/vcs";
 import * as ArcChangeOps from "./ArcChangeOps.ts";
 import type * as VcsDriver from "./VcsDriver.ts";
 
